@@ -1,0 +1,83 @@
+{
+  "type": "selector",
+  "name": "creeper: wait for the moment",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.search"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "right there: blow",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 3"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "they look away (or are nearly dead): go now",
+      "children": [
+        {
+          "type": "condition",
+          "check": "(!target.facing_me && target.dist < 10) || target.hp_pct < 0.35"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "watched: stalk from behind, freeze while looked at",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 16"
+        },
+        {
+          "type": "action",
+          "topic": "move.ambush",
+          "payload": {
+            "dist": 8
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}

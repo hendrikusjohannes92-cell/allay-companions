@@ -1,0 +1,88 @@
+{
+  "type": "selector",
+  "name": "wild wolf: pack hunting",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing to hunt",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "a hunt: the pack joins",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "call"
+        },
+        {
+          "type": "selector",
+          "children": [
+            {
+              "type": "sequence",
+              "name": "in reach",
+              "children": [
+                {
+                  "type": "condition",
+                  "check": "target.dist < 2.6"
+                },
+                {
+                  "type": "action",
+                  "topic": "engage"
+                }
+              ]
+            },
+            {
+              "type": "sequence",
+              "name": "cut it off from the side",
+              "children": [
+                {
+                  "type": "condition",
+                  "check": "target.dist < 12"
+                },
+                {
+                  "type": "action",
+                  "topic": "move.flank",
+                  "payload": {
+                    "dist": 2.5
+                  }
+                }
+              ]
+            },
+            {
+              "type": "action",
+              "topic": "engage"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost it: follow the trail",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.search"
+        }
+      ]
+    }
+  ]
+}

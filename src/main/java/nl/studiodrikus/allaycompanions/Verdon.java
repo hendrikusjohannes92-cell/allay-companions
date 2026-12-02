@@ -1,0 +1,668 @@
+package nl.studiodrikus.allaycompanions;
+
+import com.mojang.serialization.MapCodec;
+import net.minecraft.util.Interval;
+import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.*;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The Verdon massifs, part of the world's own terrain (not pasted on top of it):
+ *  - In a few places per world the land is lifted (70-110 blocks in the middle) and slopes down over 2,000-4,000 blocks
+ *    to the land around it. Only height is added: the biomes, surface, trees and villages stay the world's own.
+ *    River valleys, the sea and the water at the gorge's ends are never lifted, so they keep their water.
+ *  - A gorge runs right through each massif. Its river lies at sea level and always starts and ends in water that was
+ *    already there (sea, river or lake), so the water joins up by itself. Walls, floor and water come from the game's
+ *    own terrain and surface rules, like any valley.
+ * A massif is only planned where both ends of the gorge reach water and the land is not too high (mountains).
+ */
+public final class Verdon {
+    static final int CELL = 14000;
+    static final Map<RandomState, Verdon> BY_STATE = Collections.synchronizedMap(new WeakHashMap<>());
+    static Verdon of(RandomState rs) { return rs == null ? null : BY_STATE.get(rs); }
+
+    final long seed; final int sea, floor;
+    final DensityFunction naturalSurface, origFinal, ridgesFn, contFn;
+    volatile RandomState rs;
+    final ConcurrentHashMap<Long, Massif> cells = new ConcurrentHashMap<>();
+    static final Massif NONE = new Massif();
+    int replaced;
+
+    Verdon(long seed, int sea, NoiseRouter r) { this.seed = seed; this.sea = sea; this.floor = sea - 5; this.naturalSurface = r.chunkSurfaceLevel(); this.origFinal = r.finalDensity(); this.ridgesFn = r.ridges(); this.contFn = r.continents(); }
+
+    // ------------------------------------------------------------------ hooking into the terrain
+    NoiseRouter wrap(NoiseRouter r) {
+        DensityFunction depth = r.depth();
+        DensityFunction up = new Uplift(this, r.ridges(), r.continents());
+        // the terrain's 'depth' (height gradient + offset); terrain mods name it their own way (e.g. tectonic:depth)
+        DfRewriteRule rule = new DfRewriteRule() {
+            final IdentityHashMap<DensityFunction, DensityFunction> memo = new IdentityHashMap<>();
+            @Override public DensityFunction rewrite(DensityFunction f) {
+                if (f.equals(depth) || isDepth(f)) { replaced++; if (calib == null) calib = f; return DensityFunctions.add(f, up); }
+                DensityFunction m = memo.get(f);
+                if (m != null) return m;
+                m = f.rewriteChildren(this);
+                memo.put(f, m);
+                return m;
+            }
+        };
+        DensityFunction fd = rule.rewrite(r.finalDensity()), surf = rule.rewrite(r.chunkSurfaceLevel());
+        if (replaced == 0) {
+            Set<String> keys = new TreeSet<>();
+            DfRewriteRule spy = new DfRewriteRule() {
+                final Set<DensityFunction> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                @Override public DensityFunction rewrite(DensityFunction f) {
+                    if (!seen.add(f)) return f;
+                    if (f instanceof DensityFunctions.HolderHolder h) keys.add(h.function().unwrapKey().map(k -> k.identifier().toString()).orElse("?"));
+                    f.rewriteChildren(this); return f;
+                }
+            };
+            spy.rewrite(r.finalDensity());
+            String ds = String.valueOf(depth); if (ds.length() > 300) ds = ds.substring(0, 300);
+            AllayCompanions.LOG.info("Allay Companions: depth is {}: {}", depth.getClass().getSimpleName(), ds);
+            AllayCompanions.LOG.info("Allay Companions: final density uses {}", keys);
+        }
+        AllayCompanions.LOG.info("Allay Companions: Verdon massifs hooked into the terrain ({} height link(s))", replaced);
+        finalLifted = DensityFunctions.min(fd, new Carve(this));
+        return new NoiseRouter(r.temperature(), r.vegetation(), r.continents(), r.erosion(), r.depth(), r.ridges(),
+                DensityFunctions.min(surf, new CarveTop(this)), finalLifted);
+    }
+
+    volatile DensityFunction calib, finalLifted;
+    volatile double perBlock = -1;
+    static boolean isDepth(DensityFunction f) {
+        if (!(f instanceof DensityFunctions.HolderHolder h)) return false;
+        String k = h.function().unwrapKey().map(x -> x.identifier().getPath()).orElse("");
+        return k.equals("depth") || k.endsWith("/depth");
+    }
+    /** How much 'depth' changes per block of height here (1/128 in vanilla; other terrain mods scale it). */
+    double perBlock() {
+        if (perBlock > 0) return perBlock;
+        RandomState s = rs;
+        if (s == null || calib == null) return 1 / 128.0;
+        double sum = 0; int n = 0;
+        for (int[] p : new int[][]{{0, 0}, {1000, -700}, {-1300, 900}})
+            for (int y = 40; y <= 200; y += 40) { sum += s.sampleBlockValueUncached(calib, p[0], y, p[1]) - s.sampleBlockValueUncached(calib, p[0], y + 10, p[1]); n++; }
+        double k = sum / n / 10;
+        perBlock = k > 1e-5 && k < 0.1 ? k : 1 / 128.0;
+        AllayCompanions.LOG.info("Allay Companions: terrain depth changes {} per block", String.format(Locale.ROOT, "%.5f", perBlock));
+        return perBlock;
+    }
+
+    // ------------------------------------------------------------------ the massifs
+    static final class Massif {
+        double cx, cz, R, H, ph1, ph2, ph3, ph4;
+        double[] px, pz, wb, sl; int n;
+        double ex0, ez0, ex1, ez1;                 // the two ends, in water
+        int site; double sx, sz, nx, nz, siteSurf;
+        int gx0, gz0, gw, gh; int[][] grid;         // segments per 32-block square
+        double minX, maxX, minZ, maxZ;
+        double high;                                // highest natural land in it
+        volatile GorgeStructure.Piece sitePiece;    // the quest site, once worked out
+        double[][] peaks = new double[0][];         // {x, z, radius, height}: rugged peaks along the rims, snow on top; [0] holds the Wizard's lair
+    }
+
+    static long hash(long a, long b, long c) {
+        long h = a * 0x9E3779B97F4A7C15L ^ b * 0xC2B2AE3D27D4EB4FL ^ c * 0x165667B19E3779F9L;
+        h ^= h >>> 31; h *= 0x94D049BB133111EBL; h ^= h >>> 29; return h;
+    }
+    static double rnd(long h, int k) { return ((hash(h, k, 77) >>> 11) & ((1L << 53) - 1)) / (double) (1L << 53); }
+
+    /** The height the land would have without the massif (the top solid block of the world's own terrain). */
+    double natural(double x, double z) { return natural(x, z, Integer.MIN_VALUE); }
+    /** Same, starting the search near a height we expect (the land next to it): a handful of samples instead of a full column. */
+    double natural(double x, double z, int hint) {
+        RandomState s = rs;
+        if (s == null) return sea;
+        int ix = (int) Math.floor(x), iz = (int) Math.floor(z);
+        if (hint == Integer.MIN_VALUE) {
+            int y = 300;
+            while (y > -56 && s.sampleBlockValueUncached(origFinal, ix, y, iz) <= 0) y -= 10;
+            return refine(s, ix, iz, y);
+        }
+        int y = Math.max(-56, Math.min(310, hint));
+        if (s.sampleBlockValueUncached(origFinal, ix, y, iz) > 0) {
+            // solid: climb in steps of 6 until air, then come back down to the top block
+            int up = y;
+            while (up < 316 && s.sampleBlockValueUncached(origFinal, ix, up + 6, iz) > 0) up += 6;
+            return refine(s, ix, iz, up);
+        }
+        while (y > -56 && s.sampleBlockValueUncached(origFinal, ix, y, iz) <= 0) y -= 6;
+        return refine(s, ix, iz, y);
+    }
+    /** From a solid block at y, the top of the solid land within the next few blocks up. */
+    private int refine(RandomState s, int ix, int iz, int y) {
+        int lo = y, hi = Math.min(318, y + 10);
+        while (hi - lo > 1) { int mid = (lo + hi) >>> 1; if (s.sampleBlockValueUncached(origFinal, ix, mid, iz) > 0) lo = mid; else hi = mid; }
+        return lo;
+    }
+
+    Massif cell(int ix, int iz) {
+        if (rs == null || WORLD_DIR == null) return NONE;
+        return cells.computeIfAbsent(((long) ix << 32) ^ (iz & 0xffffffffL), k -> decide(ix, iz));
+    }
+
+    // ------------------------------------------------------------------ never change land that was already explored
+    /** The world folder (set when the server starts). */
+    public static volatile java.nio.file.Path WORLD_DIR;
+    private Map<String, com.google.gson.JsonElement> decisions;
+
+    /** A massif is only made where none of its land (lift and gorge) touches a region that was already generated.
+     *  The massif itself is saved, so after a restart it is read back at once, exactly the same (no planning, no waiting). */
+    Massif decide(int ix, int iz) {
+        String key = ix + "," + iz;
+        com.google.gson.JsonElement d;
+        synchronized (this) {
+            if (decisions == null) decisions = loadDecisions();
+            d = decisions.get(key);
+        }
+        if (d != null) {
+            if (d.isJsonPrimitive()) return NONE;
+            try { return fromJson(d.getAsJsonObject()); }
+            catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: could not read massif {}", key, e); return NONE; }
+        }
+        Massif m = plan(ix, iz);                               // outside the lock: other cells can be planned at the same time
+        if (m != NONE && touchesExplored(m)) {
+            AllayCompanions.LOG.info("Allay Companions: Verdon massif at {} {} skipped: it would change land that was already explored", (int) m.cx, (int) m.cz);
+            m = NONE;
+        }
+        synchronized (this) {
+            decisions.put(key, m == NONE ? new com.google.gson.JsonPrimitive(0) : toJson(m));
+            saveDecisions();
+        }
+        return m;
+    }
+    java.nio.file.Path decisionFile() { return WORLD_DIR.resolve("allay_companions").resolve("verdon_massifs.json"); }
+    Map<String, com.google.gson.JsonElement> loadDecisions() {
+        Map<String, com.google.gson.JsonElement> out = new HashMap<>();
+        try {
+            var f = decisionFile();
+            if (java.nio.file.Files.exists(f)) {
+                var o = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(f)).getAsJsonObject();
+                if (o.get("seed").getAsLong() == seed) for (var e : o.getAsJsonObject("cells").entrySet()) out.put(e.getKey(), e.getValue());
+            }
+        } catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: could not read verdon_massifs.json", e); }
+        return out;
+    }
+    void saveDecisions() {
+        try {
+            var o = new com.google.gson.JsonObject(); o.addProperty("seed", seed);
+            var c = new com.google.gson.JsonObject();
+            for (var e : decisions.entrySet()) c.add(e.getKey(), e.getValue());
+            o.add("cells", c);
+            java.nio.file.Files.createDirectories(decisionFile().getParent());
+            var tmp = decisionFile().resolveSibling("verdon_massifs.json.tmp");
+            java.nio.file.Files.writeString(tmp, o.toString());
+            java.nio.file.Files.move(tmp, decisionFile(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: could not save verdon_massifs.json", e); }
+    }
+
+    // ------------------------------------------------------------------ planning ahead, so nobody waits
+    private static final java.util.concurrent.ExecutorService AHEAD = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "Allay Companions Verdon planner"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t;
+    });
+    private final Set<Long> queued = ConcurrentHashMap.newKeySet();
+    /** Plan the massifs around a player in the background, long before their chunks are generated. */
+    void planAround(int x, int z) {
+        if (rs == null || WORLD_DIR == null) return;
+        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        for (int r = 0; r <= 2; r++) for (int a = -r; a <= r; a++) for (int b = -r; b <= r; b++) {
+            if (Math.max(Math.abs(a), Math.abs(b)) != r) continue;
+            int cx = ix + a, cz = iz + b;
+            long k = ((long) cx << 32) ^ (cz & 0xffffffffL);
+            if (cells.containsKey(k) || !queued.add(k)) continue;
+            AHEAD.submit(() -> {
+                try {
+                    Massif m = cell(cx, cz);
+                    if (m != NONE && m.peaks.length > 0) GorgeStructure.piece(this, m, -64, 320);   // the quest site's heights too
+                } catch (Throwable t) { AllayCompanions.LOG.warn("Allay Companions: planning a Verdon massif failed", t); }
+            });
+        }
+    }
+    boolean touchesExplored(Massif m) {
+        Set<Long> regions = new HashSet<>();
+        for (var dir : new java.nio.file.Path[]{WORLD_DIR.resolve("region"), WORLD_DIR.resolve("dimensions/minecraft/overworld/region")}) {
+            if (!java.nio.file.Files.isDirectory(dir)) continue;
+            try (var st = java.nio.file.Files.list(dir)) {
+                st.forEach(f -> {
+                    String[] p = f.getFileName().toString().split("\\.");
+                    if (p.length == 4 && p[0].equals("r") && p[3].equals("mca")) {
+                        try { regions.add(((long) Integer.parseInt(p[1]) << 32) ^ (Integer.parseInt(p[2]) & 0xffffffffL)); } catch (NumberFormatException ignored) {}
+                    }
+                });
+            } catch (Exception e) { return true; }
+        }
+        double lift = m.R * 1.35 * 1.32 + 64;
+        for (long k : regions) {
+            int rx = (int) (k >> 32), rz = (int) k;
+            double x0 = rx * 512.0, z0 = rz * 512.0, x1 = x0 + 512, z1 = z0 + 512;
+            double dx = Math.max(0, Math.max(x0 - m.cx, m.cx - x1)), dz = Math.max(0, Math.max(z0 - m.cz, m.cz - z1));
+            if (Math.hypot(dx, dz) < lift) return true;
+            if (x1 >= m.minX - MAXW - 64 && x0 <= m.maxX + MAXW + 64 && z1 >= m.minZ - MAXW - 64 && z0 <= m.maxZ + MAXW + 64) {
+                for (int i = 0; i < m.n; i += 4)
+                    if (m.px[i] >= x0 - MAXW - 64 && m.px[i] <= x1 + MAXW + 64 && m.pz[i] >= z0 - MAXW - 64 && m.pz[i] <= z1 + MAXW + 64) return true;
+            }
+        }
+        return false;
+    }
+
+    Massif plan(int ix, int iz) {
+        long h = hash(seed, ix, iz);
+        if (rnd(h, 0) > 0.7) return NONE;
+        Massif m = new Massif();
+        m.R = 3000 + rnd(h, 1) * 3000;                     // slopes over 2,000-4,000 blocks (the top is the inner third)
+        m.H = 75 + rnd(h, 2) * 35;
+        m.cx = ix * (double) CELL + CELL * (0.25 + 0.5 * rnd(h, 3));
+        m.cz = iz * (double) CELL + CELL * (0.25 + 0.5 * rnd(h, 4));
+        m.ph1 = rnd(h, 5) * 6.283; m.ph2 = rnd(h, 6) * 6.283; m.ph3 = rnd(h, 7) * 6.283; m.ph4 = rnd(h, 8) * 6.283;
+        long t0 = System.currentTimeMillis();
+        // not in the sea, not on mountains that would go through the build limit
+        if (natural(m.cx, m.cz) < sea + 3) return NONE;
+        double high = 0;
+        for (int a = 0; a < 12; a++) for (double f : new double[]{0.15, 0.4}) {
+            double ang = a * Math.PI / 6;
+            high = Math.max(high, natural(m.cx + Math.cos(ang) * m.R * f, m.cz + Math.sin(ang) * m.R * f));
+        }
+        m.H = Math.min(m.H, 300 - high);
+        m.high = high;
+        if (m.H < 55) return NONE;
+        // the river: from water, through the middle, to water
+        List<double[]> best = null;
+        for (int tryA = 0; tryA < 4 && best == null; tryA++) {
+            double a0 = rnd(h, 10 + tryA) * Math.PI;
+            List<double[]> fwd = trace(m, a0, h, 1), back = fwd == null ? null : trace(m, a0 + Math.PI, h, -1);
+            if (fwd == null || back == null) continue;
+            List<double[]> all = new ArrayList<>();
+            for (int i = back.size() - 1; i >= 1; i--) all.add(back.get(i));
+            all.addAll(fwd);
+            best = all;
+        }
+        if (best == null) { AllayCompanions.LOG.info("Allay Companions: no Verdon massif in cell {},{} (no water at both ends; {} ms)", ix, iz, System.currentTimeMillis() - t0); return NONE; }
+        m.n = best.size(); m.px = new double[m.n]; m.pz = new double[m.n];
+        for (int i = 0; i < m.n; i++) { m.px[i] = best.get(i)[0]; m.pz[i] = best.get(i)[1]; }
+        finishPath(m);
+        // the quest site: where the gorge is deepest, not far from the middle
+        double bestS = -1; int c = m.n / 2;
+        for (int i = 6; i < m.n - 2; i += 6) {
+            if (Math.hypot(m.px[i] - m.cx, m.pz[i] - m.cz) > m.R * 0.3) continue;
+            double tx = m.px[i + 1] - m.px[i - 1], tz = m.pz[i + 1] - m.pz[i - 1], l = Math.hypot(tx, tz);
+            double nx = -tz / l, nz = tx / l, s = Double.MAX_VALUE;
+            for (int sd : new int[]{-1, 1}) {
+                double qx = m.px[i] + nx * 45 * sd, qz = m.pz[i] + nz * 45 * sd;
+                s = Math.min(s, natural(qx, qz) + liftAt(m, qx, qz));
+            }
+            if (s > bestS) { bestS = s; c = i; }
+        }
+        m.siteSurf = bestS < 0 ? sea + 60 : bestS;
+        setSite(m, c);
+        // a few rugged peaks along the rims, the first one (beside the quest site) holds the Wizard's lair in its snowy top
+        // (each peak is kept below the build limit: its height depends on the land under it)
+        List<double[]> pk = new ArrayList<>();
+        {
+            // the lair's peak goes on the side where the land is really lifted (not a river valley or the sea)
+            double lairSide = liftMask(m.sx + m.nx * 95, m.sz + m.nz * 95) >= liftMask(m.sx - m.nx * 95, m.sz - m.nz * 95) ? 1 : -1;
+            if (lairSide < 0) { m.nx = -m.nx; m.nz = -m.nz; }
+            double lx = m.sx + m.nx * 95, lz = m.sz + m.nz * 95;
+            double cap = 300 - natural(lx, lz) - m.H;
+            pk.add(new double[]{lx, lz, 235, Math.max(30, Math.min(cap, 85 + rnd(h, 40) * 20))});
+            int k = 0;
+            for (int off : new int[]{-70, 70, -150, 150, -230, 230}) {
+                int i = c + off;
+                if (i < 2 || i >= m.n - 2) continue;
+                if (Math.hypot(m.px[i] - m.cx, m.pz[i] - m.cz) > m.R * 0.6) continue;
+                double ttx = m.px[i + 1] - m.px[i - 1], ttz = m.pz[i + 1] - m.pz[i - 1], ll = Math.hypot(ttx, ttz);
+                double side = rnd(h, 50 + k) < 0.5 ? -1 : 1, dist = 80 + rnd(h, 60 + k) * 70;
+                double qx = m.px[i] - ttz / ll * dist * side, qz = m.pz[i] + ttx / ll * dist * side;
+                double cp = 300 - natural(qx, qz) - m.H;
+                if (cp > 35) pk.add(new double[]{qx, qz, 180 + rnd(h, 70 + k) * 120, Math.min(cp, 50 + rnd(h, 80 + k) * 45)});
+                k++;
+            }
+        }
+        m.peaks = pk.toArray(new double[0][]);
+        AllayCompanions.LOG.info("Allay Companions: Verdon massif at {} {} (radius {}, +{} high), gorge {} blocks long from {} {} to {} {}, quest site {} {} ({} ms)",
+                (int) m.cx, (int) m.cz, (int) m.R, (int) m.H, m.n * 8, (int) m.ex0, (int) m.ez0, (int) m.ex1, (int) m.ez1, (int) m.sx, (int) m.sz, System.currentTimeMillis() - t0);
+        return m;
+    }
+
+    /** Walk out from the middle until the river reaches water that is already there. */
+    List<double[]> trace(Massif m, double a0, long h, int dir) {
+        List<double[]> out = new ArrayList<>();
+        double x = m.cx, z = m.cz, p1 = rnd(h, 20 + dir) * 6.283, p2 = rnd(h, 30 + dir) * 6.283;
+        out.add(new double[]{x, z});
+        double max = m.R + 2200;
+        int hint = (int) natural(x, z);
+        for (double t = 8; t <= max; t += 8) {
+            double a = a0 + 0.45 * Math.sin(t / 420.0 + p1) + 0.22 * Math.sin(t / 130.0 + p2);
+            x += Math.cos(a) * 8; z += Math.sin(a) * 8;
+            out.add(new double[]{x, z});
+            if (t <= 400 || ((int) t) % 32 != 0) continue;          // look at the land every 32 blocks
+            double nat = natural(x, z, hint);
+            hint = (int) nat;
+            if (nat <= sea - 3) {
+                // water: step back to where it really starts (at most 3 points), then a little further in while it stays water
+                while (out.size() > 2) {
+                    double[] prev = out.get(out.size() - 2);
+                    if (natural(prev[0], prev[1], hint) > sea - 3) break;
+                    out.remove(out.size() - 1);
+                }
+                double[] last = out.get(out.size() - 1); x = last[0]; z = last[1];
+                for (int k = 0; k < 4; k++) {
+                    double nx2 = x + Math.cos(a) * 8, nz2 = z + Math.sin(a) * 8;
+                    if (natural(nx2, nz2, hint) > sea - 3) break;
+                    x = nx2; z = nz2; out.add(new double[]{x, z});
+                }
+                return out;
+            }
+        }
+        return null;
+    }
+
+    /** Everything that follows from the river line itself (also when a massif is read back from the save file). */
+    void finishPath(Massif m) {
+        m.wb = new double[m.n]; m.sl = new double[m.n];
+        m.minX = m.minZ = 1e18; m.maxX = m.maxZ = -1e18;
+        for (int i = 0; i < m.n; i++) {
+            m.wb[i] = 5.5 + 1.6 * Math.sin(i * 0.045 + m.ph3) + 0.8 * Math.sin(i * 0.13 + m.ph1);
+            m.sl[i] = 0.21 + 0.06 * Math.sin(i * 0.027 + m.ph4);
+            m.minX = Math.min(m.minX, m.px[i]); m.maxX = Math.max(m.maxX, m.px[i]); m.minZ = Math.min(m.minZ, m.pz[i]); m.maxZ = Math.max(m.maxZ, m.pz[i]);
+        }
+        m.ex0 = m.px[0]; m.ez0 = m.pz[0]; m.ex1 = m.px[m.n - 1]; m.ez1 = m.pz[m.n - 1];
+        buildGrid(m);
+    }
+    static void setSite(Massif m, int c) {
+        m.site = c; m.sx = m.px[c]; m.sz = m.pz[c];
+        double tx = m.px[Math.min(m.n - 1, c + 1)] - m.px[Math.max(0, c - 1)], tz = m.pz[Math.min(m.n - 1, c + 1)] - m.pz[Math.max(0, c - 1)], l = Math.hypot(tx, tz);
+        m.nx = -tz / l; m.nz = tx / l;
+    }
+    static com.google.gson.JsonObject toJson(Massif m) {
+        var o = new com.google.gson.JsonObject();
+        for (var e : new Object[][]{{"cx", m.cx}, {"cz", m.cz}, {"R", m.R}, {"H", m.H}, {"ph1", m.ph1}, {"ph2", m.ph2}, {"ph3", m.ph3}, {"ph4", m.ph4}, {"high", m.high}, {"siteSurf", m.siteSurf}})
+            o.addProperty((String) e[0], Math.round((Double) e[1] * 1000) / 1000.0);
+        o.addProperty("site", m.site);
+        var pts = new com.google.gson.JsonArray();
+        for (int i = 0; i < m.n; i++) { pts.add(Math.round(m.px[i] * 100) / 100.0); pts.add(Math.round(m.pz[i] * 100) / 100.0); }
+        o.add("path", pts);
+        var pk = new com.google.gson.JsonArray();
+        for (double[] p : m.peaks) { var a = new com.google.gson.JsonArray(); for (double v : p) a.add(Math.round(v * 100) / 100.0); pk.add(a); }
+        o.add("peaks", pk);
+        return o;
+    }
+    Massif fromJson(com.google.gson.JsonObject o) {
+        Massif m = new Massif();
+        m.cx = o.get("cx").getAsDouble(); m.cz = o.get("cz").getAsDouble(); m.R = o.get("R").getAsDouble(); m.H = o.get("H").getAsDouble();
+        m.ph1 = o.get("ph1").getAsDouble(); m.ph2 = o.get("ph2").getAsDouble(); m.ph3 = o.get("ph3").getAsDouble(); m.ph4 = o.get("ph4").getAsDouble();
+        m.high = o.get("high").getAsDouble(); m.siteSurf = o.get("siteSurf").getAsDouble();
+        var pts = o.getAsJsonArray("path");
+        m.n = pts.size() / 2; m.px = new double[m.n]; m.pz = new double[m.n];
+        for (int i = 0; i < m.n; i++) { m.px[i] = pts.get(2 * i).getAsDouble(); m.pz[i] = pts.get(2 * i + 1).getAsDouble(); }
+        finishPath(m);
+        setSite(m, o.get("site").getAsInt());
+        var pk = o.getAsJsonArray("peaks");
+        m.peaks = new double[pk.size()][];
+        for (int i = 0; i < pk.size(); i++) { var a = pk.get(i).getAsJsonArray(); m.peaks[i] = new double[a.size()]; for (int k = 0; k < a.size(); k++) m.peaks[i][k] = a.get(k).getAsDouble(); }
+        if (m.peaks.length > 0 && m.nx * (m.peaks[0][0] - m.sx) + m.nz * (m.peaks[0][1] - m.sz) < 0) { m.nx = -m.nx; m.nz = -m.nz; }   // the lair's side
+        return m;
+    }
+
+    static final int MAXW = 110;
+    void buildGrid(Massif m) {
+        m.gx0 = (int) Math.floor((m.minX - MAXW) / 32); m.gz0 = (int) Math.floor((m.minZ - MAXW) / 32);
+        m.gw = (int) Math.floor((m.maxX + MAXW) / 32) - m.gx0 + 1; m.gh = (int) Math.floor((m.maxZ + MAXW) / 32) - m.gz0 + 1;
+        List<List<Integer>> g = new ArrayList<>(m.gw * m.gh);
+        for (int i = 0; i < m.gw * m.gh; i++) g.add(null);
+        for (int i = 0; i < m.n - 1; i++) {
+            int x0 = (int) Math.floor((Math.min(m.px[i], m.px[i + 1]) - MAXW) / 32) - m.gx0, x1 = (int) Math.floor((Math.max(m.px[i], m.px[i + 1]) + MAXW) / 32) - m.gx0;
+            int z0 = (int) Math.floor((Math.min(m.pz[i], m.pz[i + 1]) - MAXW) / 32) - m.gz0, z1 = (int) Math.floor((Math.max(m.pz[i], m.pz[i + 1]) + MAXW) / 32) - m.gz0;
+            for (int a = x0; a <= x1; a++) for (int b = z0; b <= z1; b++) {
+                int k = b * m.gw + a;
+                if (g.get(k) == null) g.set(k, new ArrayList<>());
+                g.get(k).add(i);
+            }
+        }
+        m.grid = new int[m.gw * m.gh][];
+        for (int i = 0; i < g.size(); i++) if (g.get(i) != null) m.grid[i] = g.get(i).stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** Distance to the river line, and where along it (index + fraction); null if far away. */
+    static double[] near(Massif m, double x, double z) {
+        if (m.grid == null) return null;
+        int a = (int) Math.floor(x / 32) - m.gx0, b = (int) Math.floor(z / 32) - m.gz0;
+        if (a < 0 || b < 0 || a >= m.gw || b >= m.gh) return null;
+        int[] segs = m.grid[b * m.gw + a];
+        if (segs == null) return null;
+        double bd = 1e18, bt = 0; int bi = -1;
+        for (int i : segs) {
+            double vx = m.px[i + 1] - m.px[i], vz = m.pz[i + 1] - m.pz[i], wx = x - m.px[i], wz = z - m.pz[i];
+            double t = Math.max(0, Math.min(1, (wx * vx + wz * vz) / (vx * vx + vz * vz)));
+            double dx = wx - vx * t, dz = wz - vz * t, d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; bi = i; bt = t; }
+        }
+        return new double[]{Math.sqrt(bd), bi, bt};
+    }
+
+    // ------------------------------------------------------------------ height
+    static double sstep(double e0, double e1, double v) { double t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+
+    /** Extra height of the massif here (before the valley and sea masks). */
+    double liftAt(Massif m, double x, double z) {
+        if (m.grid == null) return 0;
+        double dx = x - m.cx, dz = z - m.cz, d = Math.hypot(dx, dz);
+        if (d > m.R * 1.35) return 0;
+        double ang = Math.atan2(dz, dx);
+        double rr = m.R * (1 + 0.16 * Math.sin(3 * ang + m.ph1) + 0.09 * Math.sin(5 * ang + m.ph2) + 0.05 * Math.sin(9 * ang + m.ph3));
+        double s = d / rr;
+        double lift = m.H * sstep(1.0, 0.36, s);
+        for (double[] p : m.peaks) {
+            double r = Math.hypot(x - p[0], z - p[1]);
+            if (r >= p[2]) continue;
+            double t = 1 - r / p[2], sh = t * t * (3 - 2 * t);
+            double rug = 0.5 - Math.abs(noise3(x / 38.0, 7.3, z / 38.0)) - 0.35 * Math.abs(noise3(x / 13.0, 2.1, z / 13.0));
+            lift += p[3] * Math.pow(sh, 1.5) + 0.2 * p[3] * sh * rug;
+        }
+        // the water at both ends is never lifted
+        lift *= sstep(150, 700, Math.hypot(x - m.ex0, z - m.ez0)) * sstep(150, 700, Math.hypot(x - m.ex1, z - m.ez1));
+        return lift;
+    }
+
+    /** How much of the lift reaches this spot (0 in river valleys and the sea, 1 elsewhere). */
+    double liftMask(double x, double z) {
+        RandomState st = rs;
+        if (st == null) return 1;
+        float c = st.sampleBlockValueUncached(contFn, (int) x, 0, (int) z), r = st.sampleBlockValueUncached(ridgesFn, (int) x, 0, (int) z);
+        double pv = -3 * (Math.abs(Math.abs(r) - 2 / 3.0) - 1 / 3.0);
+        return sstep(-0.22, -0.08, c) * sstep(-0.88, -0.6, pv);
+    }
+
+    float uplift(int x, int z, DensitySampler ridges, DensitySampler cont, SamplerContext ctx) {
+        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        double lift = 0;
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+            Massif m = cell(ix + a, iz + b);
+            if (m != NONE) lift += liftAt(m, x, z);
+        }
+        if (lift <= 0) return 0;
+        // keep the sea and the river valleys at their own height (they keep their water)
+        float c = cont.sampleValue(ctx, x, 0, z), r = ridges.sampleValue(ctx, x, 0, z);
+        double pv = -3 * (Math.abs(Math.abs(r) - 2 / 3.0) - 1 / 3.0);
+        lift *= sstep(-0.22, -0.08, c) * sstep(-0.88, -0.6, pv);
+        return (float) (lift * perBlock());
+    }
+
+    // ------------------------------------------------------------------ the gorge
+    double noise3(double x, double y, double z) {
+        int xi = (int) Math.floor(x), yi = (int) Math.floor(y), zi = (int) Math.floor(z);
+        double fx = x - xi, fy = y - yi, fz = z - zi;
+        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+        double v = 0;
+        for (int a = 0; a <= 1; a++) for (int b = 0; b <= 1; b++) for (int c = 0; c <= 1; c++) {
+            double w = (a == 1 ? fx : 1 - fx) * (b == 1 ? fy : 1 - fy) * (c == 1 ? fz : 1 - fz);
+            v += w * ((hash(seed ^ 0x51ED, xi + a, (long) (yi + b) * 73856093L ^ (zi + c)) >>> 40) / (double) (1L << 24) * 2 - 1);
+        }
+        return v;
+    }
+
+    /** Half-width of the gorge at height y, path point i: a river channel, then steep walls widening upwards. */
+    double half(Massif m, int i, double y) { return m.wb[i] + Math.max(0, y - floor) * m.sl[i]; }
+
+    /** Columns near a gorge: {massif, nearest}. */
+    Object[] gorgeNear(int x, int z) {
+        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+            Massif m = cell(ix + a, iz + b);
+            if (m == NONE || x < m.minX - MAXW || x > m.maxX + MAXW || z < m.minZ - MAXW || z > m.maxZ + MAXW) continue;
+            double[] q = near(m, x, z);
+            if (q != null && q[0] < MAXW) return new Object[]{m, q};
+        }
+        return null;
+    }
+
+    float carve(Massif m, double[] q, int x, int y, int z) {
+        if (y < floor) return 1000f;
+        int i = (int) q[1];
+        double hw = half(m, i, y);
+        // rough walls: big bulges and small knobs, calm near the quest site (so the ledge and the cave fit)
+        double calm = sstep(22, 48, Math.hypot(x - m.sx, z - m.sz));
+        hw += calm * (3.2 * noise3(x / 15.0, y / 11.0, z / 15.0) + 1.1 * noise3(x / 5.0, y / 4.0, z / 5.0));
+        // undercut just above the water: the river ate into the rock
+        hw += 1.6 * Math.exp(-Math.max(0, y - sea) / 3.0);
+        return (float) Math.max(-1, Math.min(1000, (q[0] - hw) * 0.3));
+    }
+
+    float carveTop(Massif m, double[] q) {
+        int i = (int) q[1];
+        if (q[0] <= m.wb[i]) return floor;
+        return (float) (floor + (q[0] - m.wb[i]) / m.sl[i]);
+    }
+
+    // ------------------------------------------------------------------ the density functions
+    static final MapCodec<Uplift> UPLIFT_CODEC = MapCodec.unit(() -> { throw new UnsupportedOperationException("Verdon uplift is not data-driven"); });
+    static final MapCodec<Carve> CARVE_CODEC = MapCodec.unit(() -> { throw new UnsupportedOperationException("Verdon carve is not data-driven"); });
+    static final MapCodec<CarveTop> TOP_CODEC = MapCodec.unit(() -> { throw new UnsupportedOperationException("Verdon carve is not data-driven"); });
+
+    record Uplift(Verdon v, DensityFunction ridges, DensityFunction continents) implements DensityFunction {
+        @Override public DensitySampler compileSampler(CompileContext c) {
+            DensitySampler r = ridges.compileSampler(c), k = continents.compileSampler(c);
+            return new DensitySampler() {
+                @Override public float sampleValue(SamplerContext ctx, int x, int y, int z) { return v.uplift(x, z, r, k, ctx); }
+                @Override public void sampleVolume(SamplerContext ctx, DensityBuffer buf, DensityVolume vol) {
+                    for (int a = 0; a < vol.sizeX(); a++) for (int b = 0; b < vol.sizeZ(); b++) {
+                        float u = v.uplift(vol.blockX(a), vol.blockZ(b), r, k, ctx);
+                        for (int y = 0; y < vol.sizeY(); y++) buf.set(vol.indexUnchecked(a, y, b), u);
+                    }
+                }
+            };
+        }
+        @Override public DensityFunction rewriteChildren(DfRewriteRule rule) {
+            DensityFunction r = rule.rewrite(ridges), k = rule.rewrite(continents);
+            return r == ridges && k == continents ? this : new Uplift(v, r, k);
+        }
+        @Override public Interval range() { return Interval.of(0f, 4f); }
+        @Override public int domainAxes() { return AXIS_X | AXIS_Z; }
+        @Override public MapCodec<? extends DensityFunction> codec() { return UPLIFT_CODEC; }
+    }
+
+    record Carve(Verdon v) implements DensityFunction {
+        @Override public DensitySampler compileSampler(CompileContext c) {
+            return new DensitySampler() {
+                @Override public float sampleValue(SamplerContext ctx, int x, int y, int z) {
+                    Object[] g = v.gorgeNear(x, z);
+                    return g == null ? 1000f : v.carve((Massif) g[0], (double[]) g[1], x, y, z);
+                }
+                @Override public void sampleVolume(SamplerContext ctx, DensityBuffer buf, DensityVolume vol) {
+                    for (int a = 0; a < vol.sizeX(); a++) for (int b = 0; b < vol.sizeZ(); b++) {
+                        int x = vol.blockX(a), z = vol.blockZ(b);
+                        Object[] g = v.gorgeNear(x, z);
+                        for (int y = 0; y < vol.sizeY(); y++)
+                            buf.set(vol.indexUnchecked(a, y, b), g == null ? 1000f : v.carve((Massif) g[0], (double[]) g[1], x, vol.blockY(y), z));
+                    }
+                }
+            };
+        }
+        @Override public DensityFunction rewriteChildren(DfRewriteRule rule) { return this; }
+        @Override public Interval range() { return Interval.of(-1f, 1000f); }
+        @Override public int domainAxes() { return ALL_AXES; }
+        @Override public MapCodec<? extends DensityFunction> codec() { return CARVE_CODEC; }
+    }
+
+    record CarveTop(Verdon v) implements DensityFunction {
+        @Override public DensitySampler compileSampler(CompileContext c) {
+            return new DensitySampler() {
+                @Override public float sampleValue(SamplerContext ctx, int x, int y, int z) {
+                    Object[] g = v.gorgeNear(x, z);
+                    return g == null ? 10000f : v.carveTop((Massif) g[0], (double[]) g[1]);
+                }
+                @Override public void sampleVolume(SamplerContext ctx, DensityBuffer buf, DensityVolume vol) {
+                    for (int a = 0; a < vol.sizeX(); a++) for (int b = 0; b < vol.sizeZ(); b++) {
+                        float t = sampleValue(ctx, vol.blockX(a), 0, vol.blockZ(b));
+                        for (int y = 0; y < vol.sizeY(); y++) buf.set(vol.indexUnchecked(a, y, b), t);
+                    }
+                }
+            };
+        }
+        @Override public DensityFunction rewriteChildren(DfRewriteRule rule) { return this; }
+        @Override public Interval range() { return Interval.of(-64f, 10000f); }
+        @Override public int domainAxes() { return AXIS_X | AXIS_Z; }
+        @Override public MapCodec<? extends DensityFunction> codec() { return TOP_CODEC; }
+    }
+
+    /** How far up a peak this column is (0 = not on a peak, 1 = the top): rock above ~0.3, snow above ~0.55. */
+    double peakFactor(int x, int z) {
+        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        double f = 0;
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+            Massif m = cell(ix + a, iz + b);
+            if (m == NONE) continue;
+            for (double[] p : m.peaks) {
+                double r = Math.hypot(x - p[0], z - p[1]);
+                if (r >= p[2]) continue;
+                double t = 1 - r / p[2], sh = t * t * (3 - 2 * t);
+                f = Math.max(f, Math.pow(sh, 1.5) * Math.min(1, p[3] / 60.0));
+            }
+        }
+        return f;
+    }
+    /** The real terrain height here (the lifted, carved terrain, before caves are told apart from the surface). */
+    int surfaceAt(int x, int z) {
+        RandomState s = rs;
+        if (s == null || finalLifted == null) return sea;
+        int y = 318;
+        while (y > -60 && s.sampleBlockValueUncached(finalLifted, x, y, z) <= 0) y -= 4;
+        while (y < 318 && s.sampleBlockValueUncached(finalLifted, x, y + 1, z) > 0) y++;
+        return y;
+    }
+
+    String probe(int x, int z) {
+        Object[] g = gorgeNear(x, z);
+        RandomState st = rs;
+        StringBuilder b = new StringBuilder();
+        b.append("natural ").append((int) natural(x, z)).append(", real surface ").append(surfaceAt(x, z));
+        if (g != null) { double[] q = (double[]) g[1]; b.append(String.format(Locale.ROOT, ", gorge d=%.1f carve@70=%.2f top=%.1f", q[0], carve((Massif) g[0], q, x, 70, z), carveTop((Massif) g[0], q))); }
+        else b.append(", no gorge here");
+        if (st != null && finalLifted != null) b.append(String.format(Locale.ROOT, ", final@70=%.3f final@120=%.3f", st.sampleBlockValueUncached(finalLifted, x, 70, z), st.sampleBlockValueUncached(finalLifted, x, 120, z)));
+        return b.toString();
+    }
+
+    /** Massifs whose quest site lies in the given block square (for the structure). */
+    List<Massif> sitesIn(int x0, int z0, int x1, int z1) {
+        List<Massif> out = new ArrayList<>();
+        for (int ix = Math.floorDiv(x0, CELL) - 1; ix <= Math.floorDiv(x1, CELL) + 1; ix++)
+            for (int iz = Math.floorDiv(z0, CELL) - 1; iz <= Math.floorDiv(z1, CELL) + 1; iz++) {
+                Massif m = cell(ix, iz);
+                if (m == NONE || m.peaks.length == 0) continue;
+                double mx = (m.sx + m.peaks[0][0]) / 2, mz = (m.sz + m.peaks[0][1]) / 2;
+                if (mx >= x0 && mx <= x1 && mz >= z0 && mz <= z1) out.add(m);
+            }
+        return out;
+    }
+    Massif massifNear(double x, double z, double r) {
+        for (int ix = Math.floorDiv((int) x, CELL) - 1; ix <= Math.floorDiv((int) x, CELL) + 1; ix++)
+            for (int iz = Math.floorDiv((int) z, CELL) - 1; iz <= Math.floorDiv((int) z, CELL) + 1; iz++) {
+                Massif m = cell(ix, iz);
+                if (m != NONE && Math.hypot(m.sx - x, m.sz - z) < r) return m;
+            }
+        return null;
+    }
+}

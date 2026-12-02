@@ -1,0 +1,77 @@
+{
+  "type": "selector",
+  "name": "witch: support from behind the line",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 6,
+            "max": 10
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "too close",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 4"
+        },
+        {
+          "type": "action",
+          "topic": "move.retreat",
+          "payload": {
+            "dist": 8
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "out of throwing range or no clear throw",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist > 10 || !self.has_los"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 6,
+            "max": 9
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "vanilla"
+    }
+  ]
+}

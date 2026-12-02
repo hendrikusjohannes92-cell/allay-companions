@@ -1,0 +1,7 @@
+{
+  "type": "allay_companions:verdon_gorge",
+  "biomes": "#allay_companions:has_verdon_gorge",
+  "step": "raw_generation",
+  "spawn_overrides": {},
+  "terrain_adaptation": "none"
+}
