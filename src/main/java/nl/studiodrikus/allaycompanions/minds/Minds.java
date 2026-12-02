@@ -844,6 +844,9 @@ public final class Minds {
     static final net.minecraft.resources.Identifier G_ARMOR = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "golem_armor");
     static final net.minecraft.resources.Identifier G_DMG = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "golem_damage");
     final Map<UUID, Vec3> golemHome = new HashMap<>();
+    public boolean golemDuels = false;                       // config: crowded golems fight it out
+    final Map<UUID, UUID> duel = new HashMap<>();          // golem -> the rival it fights (too many golems in one place)
+    final Map<UUID, Long> duelUntil = new HashMap<>(), golemCheck = new HashMap<>();
     final Map<UUID, Long> golemSlam = new HashMap<>();
     static void buff(LivingEntity e, net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> a, net.minecraft.resources.Identifier id, double v) {
         var inst = e.getAttribute(a);
@@ -896,6 +899,38 @@ public final class Minds {
         var lv = g.level();
         boolean burning = g.isOnFire() || g.isInLava();
         List<AbstractVillager> folk = lv.getEntitiesOfClass(AbstractVillager.class, new AABB(home, home).inflate(40), LivingEntity::isAlive);
+        // too many golems: villagers that know four are around call no more (vanilla only forgets because ours roam),
+        // and with more than four and nothing to fight, two of them settle it (the loser drops its iron as usual)
+        if (!g.isPlayerCreated()) {
+            List<IronGolem> crowd = lv.getEntitiesOfClass(IronGolem.class, g.getBoundingBox().inflate(32), o -> o.isAlive() && !o.isPlayerCreated());
+            boolean checkNow = tick >= golemCheck.getOrDefault(g.getUUID(), 0L);       // about every 5 s per golem
+            if (checkNow) golemCheck.put(g.getUUID(), tick + 100 + (g.getId() & 63));
+            if (checkNow && crowd.size() >= 4)
+                for (AbstractVillager v : folk) if (v instanceof net.minecraft.world.entity.npc.villager.Villager vv)
+                    vv.getBrain().setMemoryWithExpiry(MemoryModuleType.GOLEM_DETECTED_RECENTLY, true, 600L);
+            UUID rid = duel.get(g.getUUID());
+            if (rid != null) {
+                Entity rv = lv instanceof ServerLevel sl0 ? sl0.getEntity(rid) : null;
+                if (!(rv instanceof IronGolem rival) || !rival.isAlive() || tick > duelUntil.getOrDefault(g.getUUID(), 0L)) {
+                    duel.remove(g.getUUID()); duelUntil.remove(g.getUUID()); g.setTarget(null);
+                } else {
+                    g.setTarget(rival);
+                    md.order = new Order(Order.Kind.ENGAGE, null, 0, tick + 20, rival, "golem duel");
+                    md.lastAct = "golem:fights a rival (too many golems)";
+                    return;
+                }
+            } else if (golemDuels && checkNow && crowd.size() > 4 && g.getTarget() == null && duel.size() < 2) {
+                boolean calm = lv.getEntitiesOfClass(Mob.class, g.getBoundingBox().inflate(24), mo -> mo.isAlive() && mo instanceof Enemy).isEmpty();
+                IronGolem other = null;
+                for (IronGolem o : crowd) if (o != g && !duel.containsKey(o.getUUID()) && o.getTarget() == null && (other == null || o.distanceToSqr(g) < other.distanceToSqr(g))) other = o;
+                if (calm && other != null) {
+                    duel.put(g.getUUID(), other.getUUID()); duel.put(other.getUUID(), g.getUUID());
+                    duelUntil.put(g.getUUID(), tick + 1200); duelUntil.put(other.getUUID(), tick + 1200);
+                    g.setTarget(other); other.setTarget(g);                     // both turn on each other at once
+                    AllayCompanions.LOG.info("Byxin Minds: {} golems together, two of them fight it out", crowd.size());
+                }
+            }
+        }
         // the threats: monsters near the golem or near a villager of its village
         List<Mob> threats = new ArrayList<>();
         for (Mob mo : lv.getEntitiesOfClass(Mob.class, g.getBoundingBox().inflate(24), mo -> mo.isAlive() && mo instanceof Enemy && !(mo instanceof Creeper) && !(mo instanceof ZombifiedPiglin))) threats.add(mo);
