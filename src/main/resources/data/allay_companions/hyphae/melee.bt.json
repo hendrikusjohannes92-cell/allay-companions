@@ -1,0 +1,162 @@
+{
+  "type": "selector",
+  "name": "melee: zombies, husks, drowned, vindicators",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known: be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight: go where you last saw or heard them",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.search"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "badly hurt in a group: fall back behind the others",
+      "children": [
+        {
+          "type": "condition",
+          "check": "self.hp_pct < 0.3 && squad.size >= 3 && squad.mission != \"press\""
+        },
+        {
+          "type": "action",
+          "topic": "move.retreat",
+          "payload": {
+            "dist": 10
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "the squad regroups",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"regroup\""
+        },
+        {
+          "type": "action",
+          "topic": "move.regroup"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach: hit (a flanker on its way keeps going unless really close)",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 1.8 || (target.dist < 2.6 && squad.mission != \"surround\")"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "alone or the tank: straight in (and call the others)",
+      "children": [
+        {
+          "type": "condition",
+          "check": "self.role == \"tank\" || squad.size < 2"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "they are weak: everyone at once",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"press\""
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "ambush: wait out of view until it is sprung",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"ambush\" && !squad.sprung"
+        },
+        {
+          "type": "action",
+          "topic": "move.ambush",
+          "payload": {
+            "dist": 10
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "a shield: come from the side",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.shield"
+        },
+        {
+          "type": "action",
+          "topic": "move.flank",
+          "payload": {
+            "dist": 3
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "surround: take a place around them",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"surround\""
+        },
+        {
+          "type": "action",
+          "topic": "move.surround",
+          "payload": {
+            "radius": 3.6
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "type": "selector",
+  "name": "ranged: skeletons, strays, bogged, pillagers",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight: find a spot with a clear shot",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 8,
+            "max": 13,
+            "speed": 1.15
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "too close: back off",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 7"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 9,
+            "max": 13,
+            "speed": 1.25
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "the squad regroups",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"regroup\""
+        },
+        {
+          "type": "action",
+          "topic": "move.regroup"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "too far or no clear shot: reposition",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist > 16 || !self.has_los"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 9,
+            "max": 14
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "they hide behind a shield: get an angle",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.shield && target.facing_me"
+        },
+        {
+          "type": "action",
+          "topic": "move.keep_range",
+          "payload": {
+            "min": 8,
+            "max": 12
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "vanilla"
+    }
+  ]
+}
