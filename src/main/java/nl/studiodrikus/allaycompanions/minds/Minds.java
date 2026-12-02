@@ -243,6 +243,10 @@ public final class Minds {
     void fit(Mob m) {
         if (!fitted.add(m.getUUID())) return;
         if (!(m instanceof PathfinderMob)) return;
+        if (m instanceof Creeper) {                         // 15% slower than vanilla: you can outwalk one that comes for you
+            var inst = m.getAttribute(Attributes.MOVEMENT_SPEED);
+            if (inst != null && !inst.hasModifier(C_PACE)) inst.addPermanentModifier(new net.minecraft.world.entity.ai.attributes.AttributeModifier(C_PACE, -0.15, net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
+        }
         var goals = ((MobAccessor) m).allayCompanions$goals();
         for (var w : goals.getAvailableGoals()) if (w.getGoal() instanceof MindGoal) return;     // it has one already
         goals.addGoal(0, new MindGoal(m, this));
@@ -323,7 +327,7 @@ public final class Minds {
             if (sees(m, p)) {
                 md.lastKnown = p.position(); md.lastKnownAt = tick; md.about = p.getUUID(); md.noSight = 0;
                 // tell the others nearby that do not know yet: they come to look (they still have to see you to attack)
-                for (Mob o : m.level().getEntitiesOfClass(Mob.class, m.getBoundingBox().inflate(16), o -> o != m && o instanceof Monster && o.getTarget() == null)) {
+                for (Mob o : m.level().getEntitiesOfClass(Mob.class, m.getBoundingBox().inflate(16), o -> o != m && o instanceof Monster && !(o instanceof Creeper) && o.getTarget() == null)) {
                     Mind om = minds.get(o.getUUID());
                     if (om != null && (om.lastKnown == null || tick - om.lastKnownAt > 100)) { om.lastKnown = p.position(); om.lastKnownAt = tick; om.about = p.getUUID(); }
                 }
@@ -335,6 +339,7 @@ public final class Minds {
         }
         if (!(m instanceof Monster) && !"wolf".equals(md.kind)) return;
         if (t != null) return;
+        if (m instanceof Creeper) return;                    // creepers only go on what they see themselves
         // no target: listen and smell
         for (ServerPlayer p : players()) {
             if (p.level() != m.level() || p.isCreative() || p.isSpectator()) continue;
@@ -372,6 +377,11 @@ public final class Minds {
             Vec3 look = t.getLookAngle().multiply(1, 0, 1), to = m.position().subtract(t.position()).multiply(1, 0, 1);
             double facing = look.lengthSqr() < 1e-4 || to.lengthSqr() < 1e-4 ? 0 : look.normalize().dot(to.normalize());
             w.put("target.facing_me", facing > 0.65);
+            if (m instanceof Creeper) {
+                boolean first = m.level().getEntitiesOfClass(Creeper.class, t.getBoundingBox().inflate(32),
+                        c -> c != m && c.isAlive() && c.getTarget() == t && c.distanceToSqr(t) < m.distanceToSqr(t)).isEmpty();
+                w.put("self.first_creeper", first);
+            }
             w.put("target.behind_me", facing < -0.25);
             w.put("self.has_los", visible);
         } else if (md.lastKnown != null) {
@@ -493,7 +503,7 @@ public final class Minds {
                 double ang = (m.getId() % 3 - 1) * 0.6;
                 Vec3 dir = new Vec3(back.x * Math.cos(ang) - back.z * Math.sin(ang), 0, back.x * Math.sin(ang) + back.z * Math.cos(ang));
                 Vec3 to = t.position().add(dir.scale(d));
-                md.order = new Order(Order.Kind.MOVE, to, 1.0, tick + 14, t, "stalk");
+                md.order = new Order(Order.Kind.MOVE, to, p.has("speed") ? p.get("speed").getAsDouble() : 1.0, tick + 14, t, "stalk");
                 return Hyphae.Status.SUCCESS;
             }
             case "call" -> {                                                       // reinforcements: the pack joins in
@@ -829,6 +839,7 @@ public final class Minds {
     }
 
     // ================================================================== iron golems: the village's guardians
+    static final net.minecraft.resources.Identifier C_PACE = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "creeper_pace");
     static final net.minecraft.resources.Identifier G_HP = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "golem_health");
     static final net.minecraft.resources.Identifier G_ARMOR = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "golem_armor");
     static final net.minecraft.resources.Identifier G_DMG = net.minecraft.resources.Identifier.fromNamespaceAndPath("allay_companions", "golem_damage");

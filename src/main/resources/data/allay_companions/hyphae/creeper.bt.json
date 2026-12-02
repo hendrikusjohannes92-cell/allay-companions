@@ -46,11 +46,29 @@
     },
     {
       "type": "sequence",
+      "name": "another creeper is closer: wait your turn at a distance",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!self.first_creeper"
+        },
+        {
+          "type": "action",
+          "topic": "move.ambush",
+          "payload": {
+            "dist": 13,
+            "speed": 0.8
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
       "name": "they look away (or are nearly dead): go now",
       "children": [
         {
           "type": "condition",
-          "check": "(!target.facing_me && target.dist < 10) || target.hp_pct < 0.35"
+          "check": "(!target.facing_me && target.dist < 7) || (target.hp_pct < 0.35 && target.dist < 10)"
         },
         {
           "type": "action",
@@ -60,7 +78,7 @@
     },
     {
       "type": "sequence",
-      "name": "watched: stalk from behind, freeze while looked at",
+      "name": "watched: stalk in from behind (to 5.5), freeze while looked at",
       "children": [
         {
           "type": "condition",
@@ -70,7 +88,8 @@
           "type": "action",
           "topic": "move.ambush",
           "payload": {
-            "dist": 8
+            "dist": 5.5,
+            "speed": 0.85
           }
         }
       ]

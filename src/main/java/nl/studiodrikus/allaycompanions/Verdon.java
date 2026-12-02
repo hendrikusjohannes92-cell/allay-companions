@@ -202,7 +202,7 @@ public final class Verdon {
 
     // ------------------------------------------------------------------ planning ahead, so nobody waits
     private static final java.util.concurrent.ExecutorService AHEAD = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "Allay Companions Verdon planner"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t;
+        Thread t = new Thread(r, "Allay Companions canyon planner"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t;
     });
     private final Set<Long> queued = ConcurrentHashMap.newKeySet();
     /** Plan the massifs around a player in the background, long before their chunks are generated. */

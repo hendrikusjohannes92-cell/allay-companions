@@ -2101,6 +2101,37 @@ public class SelfTest {
             for (Mob m : arena(Mob.class)) if (m instanceof net.minecraft.world.entity.monster.Creeper cr && (cr.getSwellDir() > 0 || cr.distanceTo(fp) < 3.5)) { creeperGo = true; cr.discard(); }
             return creeperGo;
         }, () -> check("when you look away, it goes for you", creeperGo, null));
+        // creeper balance: slower, one at a time, and not drawn in by noise
+        add("creeper pack", c -> {
+            clearArena();
+            for (double dz : new double[]{9, 12, 15})
+                c.run(String.format(Locale.ROOT, "summon minecraft:creeper %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,ExplosionRadius:0b}", ax.getX() + .5, ax.getY(), ax.getZ() - dz + .5));
+            fp.setYRot(0f); fp.setYHeadRot(0f);                                      // back turned to all three
+            for (Mob m : arena(Mob.class)) m.setTarget(fp);
+            return 0;
+        });
+        waitFor("pack", 50, () -> false, () -> {
+            var crs = arena(net.minecraft.world.entity.monster.Creeper.class);
+            long close = crs.stream().filter(cr -> cr.distanceTo(fp) < 6.5 || cr.getSwellDir() > 0).count();
+            check("three creepers behind you: only one comes at a time", close <= 1, close + " close by");
+            double pace = crs.isEmpty() ? 1 : crs.get(0).getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
+            check("creepers are slower than vanilla", pace < 0.23, String.format(Locale.ROOT, "speed %.3f", pace));
+            clearArena();
+        });
+        add("creeper deaf", c -> {
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:creeper %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,ExplosionRadius:0b}", ax.getX() + .5, ax.getY(), ax.getZ() - 21.5));
+            return 5;
+        });
+        add("noise", c -> { c.minds.noise(fp, fp.position(), 30); return 30; });
+        add("creeper deaf check", c -> {
+            var cr = arena(net.minecraft.world.entity.monster.Creeper.class).stream().findFirst().orElse(null);
+            var cm = cr == null ? null : c.minds.mind(cr);
+            check("a creeper does not come to noise (it has to see you)", cr != null && cr.getTarget() == null && (cm == null || cm.lastKnown == null),
+                  cm == null ? "no mind" : "last known " + cm.lastKnown);
+            clearArena();
+            return 0;
+        });
         // reflex: away from lit TNT
         add("tnt", c -> {
             clearArena();
