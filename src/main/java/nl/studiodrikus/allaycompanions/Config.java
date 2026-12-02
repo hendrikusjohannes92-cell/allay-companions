@@ -31,9 +31,11 @@ public class Config {
     public boolean questRequired = true;
     /** Byxin Minds: smarter monsters, villagers and animals (squads, tactics, fair senses). Mobs never break or place blocks. */
     public boolean mindsEnabled = true;
+    /** More than four iron golems in one place and nothing to fight: two of them fight it out (off = they only stop spawning). */
+    public boolean golemDuels = false;
     /** How far from a player mobs think (blocks). */
     public int mindsRadius = 48;
-    /** New Verdon gorges (with a quest site) appear while the world generates. Turn off for a world that should stay as it is. */
+    /** New canyons (with a quest site) appear while the world generates. Turn off for a world that should stay as it is. */
     public boolean generateGorges = true;
     /** Routine notes (warnings, "placed 3 torches", "I'm back") go to the action bar above the hotbar instead of chat. */
     public boolean quietMode = true;

@@ -41,7 +41,7 @@ public class SelfTest {
     private final ServerLevel level;
     private final FakePlayer fp, fp2, fp3;
     static final UUID U3 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000003");
-    private BlockPos ax; private long arenaHash; private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private boolean creeperGo;
+    private BlockPos ax; private long arenaHash; private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private boolean creeperGo, duelCfg;
     <T extends Entity> java.util.List<T> arena(Class<T> cls) {
         return level.getEntitiesOfClass(cls, new net.minecraft.world.phys.AABB(ax).inflate(30), e -> e.isAlive() && e.entityTags().contains("mt"));
     }
@@ -2116,6 +2116,20 @@ public class SelfTest {
             check("three creepers behind you: only one comes at a time", close <= 1, close + " close by");
             double pace = crs.isEmpty() ? 1 : crs.get(0).getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
             check("creepers are slower than vanilla", pace < 0.23, String.format(Locale.ROOT, "speed %.3f", pace));
+            clearArena();
+        });
+        // too many golems in one place: two of them fight it out
+        add("golem crowd", c -> {
+            clearArena(); duelCfg = c.cfg.golemDuels; c.cfg.golemDuels = true;
+            for (int i = 0; i < 6; i++)
+                c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 4.5 + (i % 3) * 2, ax.getY(), ax.getZ() + 4.5 + (i / 3) * 2));
+            return 0;
+        });
+        waitFor("golem duel", 260, () -> arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream()
+                .filter(g -> g.getTarget() instanceof net.minecraft.world.entity.animal.golem.IronGolem).count() >= 2, () -> {
+            long fighting = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().filter(g -> g.getTarget() instanceof net.minecraft.world.entity.animal.golem.IronGolem).count();
+            check("more than four golems: two of them fight it out", fighting == 2, fighting + " golems fighting");
+            c().cfg.golemDuels = duelCfg;
             clearArena();
         });
         add("creeper deaf", c -> {

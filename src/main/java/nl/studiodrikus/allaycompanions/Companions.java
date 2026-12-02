@@ -426,7 +426,7 @@ public class Companions {
         if (ticks % 1200 == 0) saveBags();
         if (ticks % 100 == 1) planVerdonAhead();
         if (minds == null) minds = new nl.studiodrikus.allaycompanions.minds.Minds(server);
-        minds.enabled = cfg.mindsEnabled; minds.radius = cfg.mindsRadius;
+        minds.enabled = cfg.mindsEnabled; minds.radius = cfg.mindsRadius; minds.golemDuels = cfg.golemDuels;
         try { minds.tick(); } catch (Exception e) { AllayCompanions.LOG.error("Byxin Minds", e); }
         boolean second = ticks % 20 == 0;
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
