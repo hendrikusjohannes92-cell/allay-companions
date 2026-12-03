@@ -2132,6 +2132,31 @@ public class SelfTest {
             c().cfg.golemDuels = duelCfg;
             clearArena();
         });
+        // a monster sealed in a cave right under the golem: it lets go instead of turning on the spot after it
+        add("golem cave", c -> {
+            clearArena();
+            int x = ax.getX() + 3, y = ax.getY() - 6, z = ax.getZ() + 3;
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", x - 2, y - 2, z - 2, x + 2, y + 3, z + 2));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x, y, z, x, y + 1, z));
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombie %d.5 %d %d.5 {Tags:[\"mt\",\"mtc\"],PersistenceRequired:1b,NoAI:1b}", x, y, z));
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %d.5 %d %d.5 {Tags:[\"mt\"],PersistenceRequired:1b}", x, ax.getY(), z));
+            return 3;
+        });
+        add("golem cave target", c -> {
+            Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mtc")).findFirst().orElse(null);
+            for (var g : arena(net.minecraft.world.entity.animal.golem.IronGolem.class)) g.setTarget(z);
+            return 60;
+        });
+        add("golem cave check", c -> {
+            Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mtc")).findFirst().orElse(null);
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            check("a golem lets go of a monster it cannot reach (a cave under the village) and goes back to patrol",
+                  g != null && z != null && g.getTarget() != z, g == null ? "no golem" : String.valueOf(g.getTarget()));
+            int x = ax.getX() + 3, y = ax.getY() - 6, zz = ax.getZ() + 3;
+            clearArena();
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x - 2, y - 2, zz - 2, x + 2, y + 3, zz + 2));
+            return 0;
+        });
         add("creeper deaf", c -> {
             clearArena();
             c.run(String.format(Locale.ROOT, "summon minecraft:creeper %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,ExplosionRadius:0b}", ax.getX() + .5, ax.getY(), ax.getZ() - 21.5));

@@ -885,7 +885,29 @@ public final class Minds {
             g.stopBeingAngry();
             if (md.order != null && md.order.lookAt == p) md.order = null;
         }
-        if (tick % 200 == 0) grudge.values().removeIf(t -> t < tick);
+        if (tick % 200 == 0) { grudge.values().removeIf(t -> t < tick); reachMemo.values().removeIf(v -> v[1] < tick); }
+        // a target it cannot get to (a zombie in the cave under the village, a skeleton behind a wall): let it go, or the
+        // golem stands on the spot turning after it and never patrols. Vanilla's own targeting picks those up too.
+        if (tick % 20 == (g.getId() & 15) && g.getTarget() instanceof Mob t && !(t instanceof IronGolem) && !reaches(g, t)) {
+            g.setTarget(null);
+            if (md.order != null && md.order.lookAt == t) md.order = null;
+            md.lastAct = "golem:can't get there, back to patrol";
+        }
+    }
+
+    /** remembered per golem and target: {1 reachable / 0 not, until when} */
+    final Map<String, long[]> reachMemo = new HashMap<>();
+    /** can the golem walk to it? sight is not enough (a cave below, a fence) and no sight is not a no (round a corner) */
+    boolean reaches(IronGolem g, Mob t) {
+        if (g.distanceTo(t) < 2.5) return true;
+        if (Math.abs(t.getY() - g.getY()) > 8) return false;                 // a cave far below or a cliff above
+        String k = g.getUUID() + "|" + t.getUUID();
+        long[] m = reachMemo.get(k);
+        if (m != null && m[1] >= tick) return m[0] == 1;
+        net.minecraft.world.level.pathfinder.Path path = g.getNavigation().createPath(t, 1);
+        boolean ok = path != null && path.canReach();
+        reachMemo.put(k, new long[]{ok ? 1 : 0, tick + (ok ? 40 : 200)});   // a dead end is asked again only after 10 s
+        return ok;
     }
 
     void golem(IronGolem g, Mind md) {
@@ -935,6 +957,7 @@ public final class Minds {
         List<Mob> threats = new ArrayList<>();
         for (Mob mo : lv.getEntitiesOfClass(Mob.class, g.getBoundingBox().inflate(24), mo -> mo.isAlive() && mo instanceof Enemy && !(mo instanceof Creeper) && !(mo instanceof ZombifiedPiglin))) threats.add(mo);
         for (AbstractVillager v : folk) for (Mob mo : lv.getEntitiesOfClass(Mob.class, v.getBoundingBox().inflate(12), mo -> mo.isAlive() && mo instanceof Enemy && !(mo instanceof Creeper) && !(mo instanceof ZombifiedPiglin))) if (!threats.contains(mo)) threats.add(mo);
+        threats.removeIf(mo -> !reaches(g, mo));        // only what it can walk to: cave mobs under the village are no threat
         boolean danger = false;
         int onMe = 0, close = 0;
         for (Mob t : threats) {
