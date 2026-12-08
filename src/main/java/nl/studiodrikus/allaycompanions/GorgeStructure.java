@@ -88,6 +88,18 @@ public final class GorgeStructure extends Structure {
             int tl = R + 4;
             while (tl < 100 && v.surfaceAt(lx - dnx * tl, lz - dnz * tl) > y0 + 3) tl++;
             p = new Piece(sx, sz, m.nx, m.nz, v.floor, v.sea, m.wb[i], m.sl[i], (int) m.siteSurf, lx, y0, lz, dnx, dnz, tl, minY, maxY);
+            p.diag = m.style >= 2;
+            if (p.diag) {
+                // find the real wall at the ledge's height with the canyon's own carving (bends and terraces included)
+                int ly2 = v.floor + 20;
+                for (int s2 = 3; s2 <= 70; s2++) {
+                    double wx = sx - m.nx * s2, wz = sz - m.nz * s2;
+                    double[] q = Verdon.near(m, wx, wz);
+                    if (q == null || (v.carve(m, q, (int) Math.round(wx), ly2, (int) Math.round(wz)) > 0 && ly2 + 3 < v.carveTop(m, q, wx, wz))) { p.dlw = s2; break; }
+                }
+            }
+            int[] np = p.nestXZ();
+            p.ny = v.surfaceAt(np[0], np[1]) + 1;                 // the same in every chunk, whatever trees or snow come later
             AllayCompanions.LOG.info("Allay Companions: gorge quest site at {} {}, the Wizard's lair at {} {} {} (tunnel {})", sx, sz, lx, y0, lz, tl);
             m.sitePiece = p;
             return p;
@@ -96,6 +108,9 @@ public final class GorgeStructure extends Structure {
 
     public static final class Piece extends StructurePiece {
         final int sx, sz, floor, sea, surf, lx, ly, lz, dnx, dnz, tl; final double nxf, nzf, wb, sl;
+        int ny = Integer.MIN_VALUE;                                   // floor of the nest's hollow (worked out from the terrain itself)
+        boolean diag;                                                 // canyons since 1.1: the ledge follows the wall's real direction (also diagonal)
+        int dlw;                                                      // canyons since 1.1: how far the real wall is at the ledge's height (0: unknown)
 
         Piece(int sx, int sz, double nx, double nz, int floor, int sea, double wb, double sl, int surf, int lx, int ly, int lz, int dnx, int dnz, int tl, int minY, int maxY) {
             super(PIECE, 0, new BoundingBox(Math.min(sx, lx) - 60, minY, Math.min(sz, lz) - 60, Math.max(sx, lx) + 60, maxY, Math.max(sz, lz) + 60));
@@ -107,22 +122,41 @@ public final class GorgeStructure extends Structure {
             sx = t.getIntOr("sx", 0); sz = t.getIntOr("sz", 0); floor = t.getIntOr("floor", 58); sea = t.getIntOr("sea", 63); surf = t.getIntOr("surf", 150);
             nxf = t.getFloatOr("nx", 0); nzf = t.getFloatOr("nz", 1); wb = t.getFloatOr("wb", 5.5f); sl = t.getFloatOr("sl", 0.21f);
             lx = t.getIntOr("lx", 0); ly = t.getIntOr("ly", 150); lz = t.getIntOr("lz", 0); dnx = t.getIntOr("dnx", 0); dnz = t.getIntOr("dnz", 1); tl = t.getIntOr("tl", 20);
+            ny = t.getIntOr("ny", Integer.MIN_VALUE);
+            diag = t.getIntOr("dg", 0) == 1;
+            dlw = t.getIntOr("dw", 0);
         }
         @Override protected void addAdditionalSaveData(StructurePieceSerializationContext ctx, CompoundTag t) {
             t.putInt("sx", sx); t.putInt("sz", sz); t.putInt("floor", floor); t.putInt("sea", sea); t.putInt("surf", surf);
             t.putFloat("nx", (float) nxf); t.putFloat("nz", (float) nzf); t.putFloat("wb", (float) wb); t.putFloat("sl", (float) sl);
             t.putInt("lx", lx); t.putInt("ly", ly); t.putInt("lz", lz); t.putInt("dnx", dnx); t.putInt("dnz", dnz); t.putInt("tl", tl);
+            if (ny != Integer.MIN_VALUE) t.putInt("ny", ny);
+            if (diag) t.putInt("dg", 1);
+            if (dlw > 0) t.putInt("dw", dlw);
+        }
+
+        /** The column at distance s from the river, toward the ledge's wall: along an axis (first canyons) or along the real normal. */
+        int[] wallAt(int s) {
+            if (diag) return new int[]{(int) Math.round(sx - nxf * s), (int) Math.round(sz - nzf * s)};
+            int gnx = Math.abs(nxf) >= Math.abs(nzf) ? (int) Math.signum(nxf) : 0, gnz = gnx == 0 ? (int) Math.signum(nzf) : 0;
+            return new int[]{sx - gnx * s, sz - gnz * s};
+        }
+
+        int[] nestXZ() {
+            int gnx = Math.abs(nxf) >= Math.abs(nzf) ? (int) Math.signum(nxf) : 0, gnz = gnx == 0 ? (int) Math.signum(nzf) : 0;
+            int dn = (int) Math.round(halfAt(surf) + 7);
+            return new int[]{sx - gnx * dn, sz - gnz * dn};
         }
 
         /** What the quest needs to know about this site (nest height is found later, when a player first comes). */
         Object[] siteInfo(String dim) {
             int R = Quest.LAIR_R, y0 = ly;
             int gnx = Math.abs(nxf) >= Math.abs(nzf) ? (int) Math.signum(nxf) : 0, gnz = gnx == 0 ? (int) Math.signum(nzf) : 0;
-            int ledgeY = floor + 20, dl = (int) Math.floor(halfAt(ledgeY));
-            int bx = sx - gnx * (dl - 1), bz = sz - gnz * (dl - 1);
-            int dn = (int) Math.round(halfAt(surf) + 7), nxp = sx - gnx * dn, nzp = sz - gnz * dn;
+            int ledgeY = floor + 20, dl = dlw > 0 ? dlw : (int) Math.floor(halfAt(ledgeY));
+            int[] lb = wallAt(dl - 1); int bx = lb[0], bz = lb[1];
+            int[] np = nestXZ(); int nxp = np[0], nzp = np[1];
             int es = Math.max(R + 2, tl - 2), ex = lx - dnx * es, ez = lz - dnz * es;
-            return new Object[]{dim, new BlockPos(nxp, -999, nzp), new BlockPos(bx, ledgeY + 1, bz), new BlockPos(lx, y0, lz), new BlockPos(ex, y0, ez), new BlockPos(sx, floor, sz), dnx, dnz};
+            return new Object[]{dim, new BlockPos(nxp, ny != Integer.MIN_VALUE ? ny : -999, nzp), new BlockPos(bx, ledgeY + 1, bz), new BlockPos(lx, y0, lz), new BlockPos(ex, y0, ez), new BlockPos(sx, floor, sz), dnx, dnz};
         }
 
         void set(WorldGenLevel lv, BoundingBox bb, int x, int y, int z, BlockState st) {
@@ -162,31 +196,58 @@ public final class GorgeStructure extends Structure {
             // the ledge and the nest are on the wall across from the lair's peak
             int gnx = Math.abs(nxf) >= Math.abs(nzf) ? (int) Math.signum(nxf) : 0, gnz = gnx == 0 ? (int) Math.signum(nzf) : 0;
             int gpx = -gnz, gpz = gnx;
-            // ---- the ledge with the fallen baby, on the other wall, about 20 blocks above the river
+            // ---- the ledge with the fallen baby: one block of the wall's own rock jutting out, about 20 blocks above the river
             int ledgeY = floor + 20;
-            int dl = (int) Math.floor(halfAt(ledgeY));
-            for (int s = dl - 2; s <= dl + 4; s++) for (int w = -1; w <= 1; w++) {
-                int qx = sx - gnx * s + gpx * w, qz = sz - gnz * s + gpz * w;
-                set(lv, bb, qx, ledgeY - 1, qz, Blocks.STONE.defaultBlockState());          // anchored into the wall
-                set(lv, bb, qx, ledgeY, qz, s <= dl ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.STONE.defaultBlockState());
-                if (s <= dl) for (int y = ledgeY + 1; y <= ledgeY + 2; y++) set(lv, bb, qx, y, qz, Blocks.AIR.defaultBlockState());
+            int dl = dlw > 0 ? dlw : (int) Math.floor(halfAt(ledgeY));
+            int[] lb = wallAt(dl - 1); int bx = lb[0], bz = lb[1];
+            if (bb.isInside(bx, ledgeY, bz)) {
+                BlockState rock = Blocks.STONE.defaultBlockState();
+                for (int s = dl + 1; s <= dl + 4; s++) {                       // the rock the wall is made of here
+                    int[] c = wallAt(s);
+                    BlockState w = lv.getBlockState(new BlockPos(c[0], ledgeY, c[1]));
+                    if (w.isSolidRender() && !w.hasBlockEntity() && !w.is(net.minecraft.tags.BlockTags.DIRT) && !w.is(net.minecraft.tags.BlockTags.SAND)
+                            && !w.is(Blocks.GRAVEL) && !w.is(net.minecraft.tags.BlockTags.LEAVES)) { rock = w; break; }   // rock only, never a lump of dirt
+                }
+                for (int s = dl; s <= dl + 2; s++) {                           // the wall behind it is solid, so it is part of the cliff
+                    int[] c = wallAt(s);
+                    for (int y = ledgeY - 1; y <= ledgeY; y++) {
+                        BlockPos wp = new BlockPos(c[0], y, c[1]);
+                        set(lv, bb, c[0], y, c[1], lv.getBlockState(wp).isAir() ? rock : lv.getBlockState(wp));
+                    }
+                }
+                set(lv, bb, bx, ledgeY, bz, rock);
+                for (int y = ledgeY + 1; y <= ledgeY + 2; y++) set(lv, bb, bx, y, bz, Blocks.AIR.defaultBlockState());
             }
-            int bx = sx - gnx * (dl - 1), bz = sz - gnz * (dl - 1);
             // ---- the nest on the rim above
-            int dn = (int) Math.round(halfAt(surf) + 7);
-            int nxp = sx - gnx * dn, nzp = sz - gnz * dn;
-            if (bb.isInside(nxp, bb.minY(), nzp)) {
-                int ny = lv.getHeight(Heightmap.Types.WORLD_SURFACE_WG, nxp, nzp);
+            int[] np = nestXZ();
+            int nxp = np[0], nzp = np[1];
+            if (ny != Integer.MIN_VALUE) {
+                for (Nest.Part q : Nest.design(nxp * 31L + nzp)) {
+                    int x = nxp + q.dx(), y = ny + q.dy(), z = nzp + q.dz();
+                    if (!bb.isInside(x, y, z)) continue;
+                    BlockPos at = new BlockPos(x, y, z);
+                    if (q.state() == null) {                                   // the bed under it: only where the ground is missing
+                        if (lv.getBlockState(at).canBeReplaced()) lv.setBlock(at, Blocks.COARSE_DIRT.defaultBlockState(), 2);
+                    } else if (Math.abs(q.dx()) > 4 || Math.abs(q.dz()) > 4 || Math.hypot(q.dx(), q.dz()) > 4.2) {
+                        // loose feathers on the ground beside it: only on solid ground, never hanging in the air
+                        for (int d = 1; d >= -3; d--) {
+                            BlockPos f = at.above(d);
+                            if (bb.isInside(f) && lv.getBlockState(f).canBeReplaced() && lv.getBlockState(f).getFluidState().isEmpty() && lv.getBlockState(f.below()).isSolidRender()) { lv.setBlock(f, q.state(), 2); break; }
+                        }
+                    } else lv.setBlock(at, q.state(), 2);
+                }
+            } else if (bb.isInside(nxp, bb.minY(), nzp)) {                   // a site planned by an older version: the old nest
+                int oy = lv.getHeight(Heightmap.Types.WORLD_SURFACE_WG, nxp, nzp);
                 for (int x = nxp - 2; x <= nxp + 2; x++) for (int z = nzp - 2; z <= nzp + 2; z++) {
-                    set(lv, bb, x, ny - 1, z, Blocks.COARSE_DIRT.defaultBlockState());
+                    set(lv, bb, x, oy - 1, z, Blocks.COARSE_DIRT.defaultBlockState());
                     boolean ring = Math.abs(x - nxp) == 2 || Math.abs(z - nzp) == 2;
-                    set(lv, bb, x, ny, z, ring ? Blocks.HAY_BLOCK.defaultBlockState() : Blocks.AIR.defaultBlockState());
-                    set(lv, bb, x, ny + 1, z, Blocks.AIR.defaultBlockState());
+                    set(lv, bb, x, oy, z, ring ? Blocks.HAY_BLOCK.defaultBlockState() : Blocks.AIR.defaultBlockState());
+                    set(lv, bb, x, oy + 1, z, Blocks.AIR.defaultBlockState());
                 }
             }
             // tell the quest about the site once, from the chunk that holds the cave's centre
             if (bb.isInside(lx, y0, lz))
-                NEW_SITES.add(new Object[]{lv.getLevel().dimension().identifier().toString(), new BlockPos(nxp, -999, nzp), new BlockPos(bx, ledgeY + 1, bz),
+                NEW_SITES.add(new Object[]{lv.getLevel().dimension().identifier().toString(), new BlockPos(nxp, ny != Integer.MIN_VALUE ? ny : -999, nzp), new BlockPos(bx, ledgeY + 1, bz),
                         new BlockPos(lx, y0, lz), new BlockPos(ex, y0, ez), new BlockPos(sx, floor, sz), dnx, dnz});
         }
     }

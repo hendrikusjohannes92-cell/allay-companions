@@ -22,9 +22,11 @@ final class VerdonFeatures {
     static void register() {
         add("verdon_river", River.CODEC, GenerationStep.Decoration.LAKES);
         add("verdon_rock", Rock.CODEC, GenerationStep.Decoration.LOCAL_MODIFICATIONS);
+        add("verdon_gorge", VerdonGorge.CODEC, GenerationStep.Decoration.VEGETAL_DECORATION);
         add("verdon_flora", VerdonFlora.CODEC, GenerationStep.Decoration.VEGETAL_DECORATION);
         add("verdon_snow", Snow.CODEC, GenerationStep.Decoration.TOP_LAYER_MODIFICATION);
         add("verdon_site", Site.CODEC, GenerationStep.Decoration.TOP_LAYER_MODIFICATION);
+        add("verdon_village", GorgeVillage.CODEC, GenerationStep.Decoration.TOP_LAYER_MODIFICATION);
     }
     static void add(String name, MapCodec<? extends Feature> codec, GenerationStep.Decoration step) {
         Identifier id = Identifier.fromNamespaceAndPath("allay_companions", name);
@@ -57,7 +59,7 @@ final class VerdonFeatures {
                 Object[] g = v.gorgeNear(x, z);
                 if (g == null) continue;
                 Verdon.Massif m = (Verdon.Massif) g[0]; double[] nq = (double[]) g[1];
-                if (nq[0] > v.half(m, (int) nq[1], v.sea) + 4) continue;
+                if (nq[0] > v.halfAt(m, nq, x, z, v.sea) + 4) continue;
                 int bed = Integer.MIN_VALUE;
                 for (int y = v.floor - 3; y < v.sea; y++) {
                     q.set(x, y, z);
@@ -111,7 +113,7 @@ final class VerdonFeatures {
             Verdon v = verdon(lv);
             if (v == null) return false;
             int x0 = origin.getX() & ~15, z0 = origin.getZ() & ~15;
-            int ix = Math.floorDiv(x0, Verdon.CELL), iz = Math.floorDiv(z0, Verdon.CELL);
+            int ix = Math.floorDiv(x0, v.cellSize()), iz = Math.floorDiv(z0, v.cellSize());
             boolean any = false;
             for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
                 Verdon.Massif m = v.cell(ix + a, iz + b);

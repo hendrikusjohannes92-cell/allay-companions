@@ -63,7 +63,7 @@ public class Companions {
                 {"navy", "dark_blue"}, {"rood", "red"}, {"wit", "white"}, {"grijs", "gray"}, {"grey", "gray"}, {"zwart", "black"},
                 {"teal", "dark_aqua"}, {"donkergroen", "dark_green"}, {"rose", "light_purple"}, {"roos", "light_purple"}, {"rosa", "light_purple"},
                 {"lila", "dark_purple"}, {"lilac", "dark_purple"}, {"lichtblauw", "aqua"}, {"light_blue", "aqua"}, {"donkerblauw", "dark_blue"},
-                {"lichtgroen", "green"}, {"light_green", "green"}, {"lime", "green"}, {"cyan", "aqua"}, {"turquoise", "aqua"}, {"turquoise_blue", "aqua"}};
+                {"lichtgroen", "green"}, {"light_green", "green"}, {"rosy", "light_purple"}, {"rozig", "light_purple"}, {"pinkish", "light_purple"}, {"hot_pink", "light_purple"}, {"lime", "green"}, {"cyan", "aqua"}, {"turquoise", "aqua"}, {"turquoise_blue", "aqua"}};
         for (String[] o : w) COLOR_WORDS.put(o[0], o[1]);
         String[][] b = {{"forest", "#minecraft:is_forest"}, {"jungle", "#minecraft:is_jungle"}, {"taiga", "#minecraft:is_taiga"},
                 {"savanna", "#minecraft:is_savanna"}, {"badlands", "#minecraft:is_badlands"}, {"mountain", "#minecraft:is_mountain"},
@@ -106,6 +106,7 @@ public class Companions {
 
     private final MinecraftServer server;
     MinecraftServer serverRef() { return server; }
+    long tickCount() { return ticks; }
     Path dirRef() { return dir; }
     Travel travel;
     Quest quest;
@@ -147,7 +148,7 @@ public class Companions {
 
     public void startSelfTest() { SelfTest.active = new SelfTest(server); }
 
-    public void reloadConfig() { cfg = Config.load(cfgFile); kb.load(server); GorgeStructure.ENABLED = cfg.generateGorges; }
+    public void reloadConfig() { cfg = Config.load(cfgFile); kb.load(server); GorgeStructure.ENABLED = cfg.generateGorges; GorgeVillage.ENABLED = cfg.gorgeVillages; }
 
     // ------------------------------------------------------------------ persistence
     public PlayerData pd(ServerPlayer p) { return data.computeIfAbsent(p.getUUID().toString(), k -> new PlayerData()); }
@@ -187,6 +188,7 @@ public class Companions {
     }
 
     public void shutdown() {
+        try { costume.removeAll(); } catch (Exception ignored) {}
         for (ServerPlayer p : server.getPlayerList().getPlayers()) onLeave(p);
         saveBags(); saveData();
     }
@@ -413,6 +415,8 @@ public class Companions {
         } catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: planning ahead", e); }
     }
 
+    public final Costume costume = new Costume(this);
+
     public void tick() {
         ticks++;
         if (quest == null && !GorgeStructure.NEW_SITES.isEmpty()) quest = new Quest(this);   // gorges generated with nobody on (pregeneration): keep their sites
@@ -433,6 +437,7 @@ public class Companions {
             try { tickPlayer(p, second); }
             catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: error for {}", p.getName().getString(), e); }   // never crash the server
         }
+        try { costume.tick(); } catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: outfit", e); }
         if (SelfTest.active != null) SelfTest.active.tick(this);
     }
 
@@ -673,6 +678,9 @@ public class Companions {
         if (HELP_Q.matcher(lb).find()) { later.add(() -> giveHelpBook(p)); return; }
         if (STRIP_Q.matcher(lb).find()) { listenThen(p, () -> { pd(p).autoLight = true; saveData();
             say(p, "Got it! While you strip mine I put a torch on the wall to your right about every 10 blocks, so on the way back they're on your left."); }); return; }
+        // hauling: "bring rotten flesh from the mob farm to the church", "fill this chest with bones from the farm"
+        Object[] hl = parseHaul(p, lb);
+        if (hl != null) { listenThen(p, () -> travel.startHaul(p, (String) hl[0], (Object[]) hl[1], (Object[]) hl[2], (BlockPos) hl[3], (String) hl[4])); return; }
         Matcher ef = ERRAND_FETCH_Q.matcher(lb);
         if (ef.find()) {
             String cnt = ef.group(1) == null ? "" : ef.group(1);
@@ -932,6 +940,8 @@ public class Companions {
         if (Set.of("none", "off", "uit", "normal", "geen").contains(w)) d.color = null;
         else {
             String c = COLORS.containsKey(w) ? w : COLOR_WORDS.get(w);
+            if (c == null) for (String k : COLOR_WORDS.keySet())      // "rosy", "pinky", "groenig": close enough to a word we know
+                if (w.length() >= 4 && k.length() >= 4 && (w.startsWith(k.substring(0, k.length() - 1)) || k.startsWith(w.substring(0, w.length() - 1)))) { c = COLOR_WORDS.get(k); break; }
             if (c == null) { say(p, "I don't know the colour " + w + ". Try pink, gold, green, aqua, red, purple..."); return; }
             d.color = c;
         }
@@ -1004,6 +1014,7 @@ public class Companions {
                 "Following\n- follow me / come\n- stay here / stay home\n- this is home (saves a place)\n- take me to home\n- go back home to rest\n\nVolgen\n- volg me / kom\n- blijf hier\n- dit is ons huis\n- breng me naar huis",
                 "Light\n- light this area\n- a torch here\n- light my way (caves, on/off)\n- torch path home\nStrip mining: wall torches on your right.\n\nLicht\n- verlicht hier\n- verlicht mijn pad\n- fakkelpad naar huis",
                 "Chest room\nSigns on chests (Wood, Ores, Food, Misc...)\n- sort your bag\n- tidy up the chests\n- this is the chest room\n- get me 32 cobblestone from the chest room\n- bring this to the chest room",
+                "Hauling\nBetween two saved places, trip after trip:\n- bring rotten flesh from the mob farm to the church\n- fill this chest with bones from the farm\nIt picks the chest with a fitting sign, or one that already has it.",
                 "Kistenkamer\n- sorteer je tas\n- ruim de kisten op\n- haal 32 cobblestone uit de kistenkamer\n- breng dit naar de kistenkamer\n\nI pick the fastest way, also through the Nether.",
                 "More\n- chop this tree (I replant)\n- make it more beautiful\n- put your stuff in the chest\n- what's in your bag / open your bag\n- give me back my pickaxe\n- find a village / cherry grove",
                 "Questions\n- how do I make a bed?\n- where are diamonds?\n- what level is iron?\n\nI defend myself and draw one monster away when many come at you.\n\nSneak + right-click me: my bag."};
@@ -1407,6 +1418,8 @@ public class Companions {
         int since = PATH_TORCH_EVERY - 3;               // first torch a few blocks ahead, not at your feet
         for (int i = 0; i < path.size(); i++) {
             BlockPos q = path.get(i);
+            int light = lv.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, q);
+            if (light >= 12) { since = 0; continue; }   // walking right past a torch (yours or an earlier one of mine): count from there
             if (++since < PATH_TORCH_EVERY) continue;
             if (lv.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, q) >= 8 || !torchSpot(lv, q)) continue;   // already lit, or no floor: try the next block
             spots.add(new Spot(q, "torch", Items.TORCH)); since = 0;
@@ -1489,7 +1502,11 @@ public class Companions {
         return a.position();
     }
     static void safeTp(Allay a, double x, double y, double z, ServerPlayer near) {
-        net.minecraft.world.phys.Vec3 v = freeSpot((net.minecraft.server.level.ServerLevel) a.level(), a, x, y, z, near);
+        net.minecraft.server.level.ServerLevel lv0 = (net.minecraft.server.level.ServerLevel) a.level();
+        // never into a chunk that isn't running yet (a long teleport, slow world generation): the allay would be
+        // stored away with that chunk and look lost. Next tick, once the player's chunks are up, it follows.
+        if (!lv0.isPositionEntityTicking(net.minecraft.core.BlockPos.containing(x, y, z))) return;
+        net.minecraft.world.phys.Vec3 v = freeSpot(lv0, a, x, y, z, near);
         a.teleportTo(v.x, v.y, v.z);
     }
     /** One flying step towards a target that steers over and around blocks instead of through them. Returns false if fully stuck. */
@@ -1610,6 +1627,72 @@ public class Companions {
         });
         n += held[0];
         say(p, n > 0 ? "Here you go! (" + n + " " + (key.equals("*") ? "items" : w) + ")" : "I don't have any " + w + ". Ask me \"what's in your bag\" to check.");
+    }
+
+
+    // ---------- hauling between two places
+    static final Pattern HAUL_FROM = Pattern.compile("\\s(?:from|uit|van)\\s+(?:the |my |our |de |het |mijn |onze |ons )?");
+    static final Pattern HAUL_TO = Pattern.compile("\\b(?:to|into|in|inside|naar|bij)\\s+(?:the |my |our |de |het |mijn |onze |ons )?");
+    static final Pattern HAUL_VERB = Pattern.compile("^.*?\\b(?:gather|collect|get|fetch|bring|take|carry|move|haul|transfer|put|grab|haal|breng|verzamel|verplaats|pak|doe|zet)\\b\\s*");
+    static final Pattern HAUL_HERE = Pattern.compile("^(?:this|that|deze|die) (?:chest|barrel|kist|ton)\\b|^(?:here|hier)\\b|(?:chest|kist) (?:below|under|beneath|onder) (?:me|mij)");
+    static final Pattern HAUL_LABEL = Pattern.compile("^([a-z][a-z ]{2,30}?) (?:chest|barrel|kist|ton)\\b");
+
+    /** A saved place named at the start of this text ("mob farm", "mobfarm", "church in the village"): {level, pos, name}. */
+    Object[] placeAt(ServerPlayer p, String tail) {
+        String tn = tail.replaceAll("[^a-z0-9]", "");
+        List<PlayerData> all = new ArrayList<>(); all.add(pd(p)); all.addAll(data.values());
+        Object[] best = null; int bl = 0;
+        for (PlayerData d : all)
+            for (var e : d.places.entrySet()) {
+                String k = e.getKey().toLowerCase(Locale.ROOT), kn = k.replaceAll("[^a-z0-9]", "");
+                String first = tail.split("[^a-z0-9]+").length > 0 ? tail.split("[^a-z0-9]+")[0] : "";
+                boolean hit = kn.length() >= 3 && tn.startsWith(kn) || !k.contains(" ") && near(first, k);
+                if (!hit || kn.length() <= bl) continue;
+                var lv = serverRef().getLevel(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,
+                        net.minecraft.resources.Identifier.parse(d.placeDims.getOrDefault(e.getKey(), "minecraft:overworld"))));
+                if (lv == null) continue;
+                best = new Object[]{lv, new BlockPos(e.getValue()[0], e.getValue()[1], e.getValue()[2]), e.getKey()}; bl = kn.length();
+            }
+        return best;
+    }
+    /** The chest or barrel right by the player (the one under them first). */
+    static BlockPos chestHere(ServerPlayer p) {
+        var lv = (net.minecraft.server.level.ServerLevel) p.level();
+        BlockPos found = null; double best = 1e9;
+        for (BlockPos q : BlockPos.betweenClosed(p.blockPosition().offset(-4, -2, -4), p.blockPosition().offset(4, 2, 4))) {
+            BlockState bs = lv.getBlockState(q);
+            if (!(bs.getBlock() instanceof net.minecraft.world.level.block.ChestBlock) && !bs.is(net.minecraft.world.level.block.Blocks.BARREL)) continue;
+            double d = q.distSqr(p.blockPosition().below()) - (q.getX() == p.getBlockX() && q.getZ() == p.getBlockZ() ? 4 : 0);
+            if (d < best) { best = d; found = q.immutable(); }
+        }
+        return found;
+    }
+    /** {what, from{lv,pos,name}, to{lv,pos,name} or null, exact chest or null, chest label or null}; null when this is not a haul between two places. */
+    Object[] parseHaul(ServerPlayer p, String lb) {
+        Matcher f = HAUL_FROM.matcher(lb);
+        if (!f.find()) return null;
+        Object[] from = placeAt(p, lb.substring(f.end()));
+        if (from == null) return null;
+        String pre = lb.substring(0, f.start());
+        String what;
+        int w = pre.lastIndexOf(" with ");
+        if (w < 0) w = pre.lastIndexOf(" met ");
+        what = w >= 0 ? pre.substring(pre.indexOf(' ', w + 1) + 1) : HAUL_VERB.matcher(pre).replaceFirst("");
+        what = what.replaceAll("^(?:(?:me|us|mij|ons|all|alle|of|the|de|het|some|wat|more|meer|\\d+)\\s+)+", "").replaceAll("[.!?,]", "").trim();
+        if (what.isEmpty() || what.matches("(?:it|them|that|this|those|everything|alles|het|ze|dat|dit)")) return null;
+        Object[] to = null; BlockPos exact = null; String label = null;
+        Matcher t = HAUL_TO.matcher(lb);
+        while (t.find()) {
+            String tail = lb.substring(t.end());
+            if (HAUL_HERE.matcher(tail).find()) { if (exact == null) exact = chestHere(p); continue; }
+            Matcher lm = HAUL_LABEL.matcher(tail);
+            if (lm.find() && label == null && !lm.group(1).matches("(?:this|that|a|an|een|the)")) label = lm.group(1).trim();
+            Object[] pl = placeAt(p, tail);
+            if (pl != null && !((BlockPos) pl[1]).equals(from[1])) to = pl;
+        }
+        if (to == null && exact == null && Pattern.compile("this chest|this barrel|deze kist|(?:chest|kist) (?:below|under|beneath|onder) (?:me|mij)").matcher(lb).find()) exact = chestHere(p);
+        if (to == null && exact == null) return null;
+        return new Object[]{what, from, to, exact, label};
     }
 
     // ---------- chest rooms: read the signs, put things where they belong

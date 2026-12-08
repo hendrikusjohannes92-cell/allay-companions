@@ -133,11 +133,13 @@
     [],
     [
       "minecraft:glow_lichen",
+      "allay_companions:verdon_gorge",
       "allay_companions:verdon_flora"
     ],
     [
       "allay_companions:verdon_snow",
       "allay_companions:verdon_site",
+      "allay_companions:verdon_village",
       "minecraft:freeze_top_layer"
     ]
   ],

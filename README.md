@@ -14,7 +14,9 @@ Download: [Modrinth](https://modrinth.com/mod/allay-companions) · [CurseForge](
 
 ## The road to your companion
 
-**The canyons.** New worlds grow deep, green canyons through tall white massifs, with a turquoise river at the bottom, limestone walls, trees, ferns and flowers. They generate with the world, so they are simply there to be found.
+**The canyons.** New worlds grow deep, green canyons through tall white massifs: layered limestone walls with ivy and moss, ledges full of bushes, and a turquoise river at the bottom that always stays at sea level. They generate with the world, so they are simply there to be found.
+
+**The gorge villages.** Most canyons hide a small village: wooden cliff houses on natural rock balconies, joined by sagging rope bridges high above the water, each with its own villager. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
 
 **The spirits.** Somewhere in those walls, spirit allays hide, glittering softly. Find one and it asks the same thing every time: *free us from the Wizard.*
 
@@ -69,7 +71,7 @@ Monsters have fair senses (sight, sound and scent), and **mobs never break or pl
 
 ## Configuration
 
-Everything lives in `config/allay_companions.json`: the AI provider and model, whether new players need the quest (`questRequired`), whether canyons generate (`generateGorges`), Byxin Minds on or off (`mindsEnabled`) and its range, bag size, follow distance, which helpers are allowed (fetching, locating, torches, defending) and more. After editing, run `/allaycompanions reload`.
+Everything lives in `config/allay_companions.json`: the AI provider and model, whether new players need the quest (`questRequired`), whether canyons generate (`generateGorges`), whether they get villages (`gorgeVillages`), Byxin Minds on or off (`mindsEnabled`) and its range, bag size, follow distance, which helpers are allowed (fetching, locating, torches, defending) and more. After editing, run `/allaycompanions reload`.
 
 Player commands: `/companion name <name>`, `/companion bag`, `/companion color <color>`, `/companion places`, `/companion stay`, `/companion follow`. Or simply talk to it.
 

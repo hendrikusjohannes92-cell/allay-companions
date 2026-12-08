@@ -20,7 +20,24 @@ import java.util.concurrent.ConcurrentHashMap;
  * A massif is only planned where both ends of the gorge reach water and the land is not too high (mountains).
  */
 public final class Verdon {
-    static final int CELL = 14000;
+    /** Grid of canyon cells. Worlds that already have canyons keep the old wide grid, so nothing they explored ever moves;
+     *  new worlds get the closer grid with smaller, higher massifs. */
+    static final int CELL_LEGACY = 14000, CELL_NEW = 7500;
+    volatile int cellSize = 0;
+    boolean legacy() { return cellSize() == CELL_LEGACY; }
+    public int cellSize() {
+        int c = cellSize;
+        if (c != 0) return c;
+        if (WORLD_DIR == null) return CELL_NEW;            // not decided before the world folder is known
+        synchronized (this) {
+            if (cellSize == 0) {
+                if (decisions == null && WORLD_DIR != null) decisions = loadDecisions();
+                cellSize = gridFromFile != 0 ? gridFromFile : (decisions != null && !decisions.isEmpty() ? CELL_LEGACY : CELL_NEW);
+            }
+            return cellSize;
+        }
+    }
+    private int gridFromFile = 0;
     static final Map<RandomState, Verdon> BY_STATE = Collections.synchronizedMap(new WeakHashMap<>());
     static Verdon of(RandomState rs) { return rs == null ? null : BY_STATE.get(rs); }
 
@@ -103,6 +120,10 @@ public final class Verdon {
         double high;                                // highest natural land in it
         volatile GorgeStructure.Piece sitePiece;    // the quest site, once worked out
         double[][] peaks = new double[0][];         // {x, z, radius, height}: rugged peaks along the rims, snow on top; [0] holds the Wizard's lair
+        /** 1: the first canyons (a deep slot, kept exactly as they are); 2: canyons planned since 1.1 (river pools, benches and
+         *  terraces, layered limestone, green walls, waterfalls). A canyon never changes style once any of its land exists. */
+        int style = 1;
+        double[] wb2, b1, b2, bwA, bwB;              // style 2: river half-width, bench heights, bench widths per side
     }
 
     static long hash(long a, long b, long c) {
@@ -161,8 +182,16 @@ public final class Verdon {
         }
         if (d != null) {
             if (d.isJsonPrimitive()) return NONE;
-            try { return fromJson(d.getAsJsonObject()); }
+            Massif m;
+            try { m = fromJson(d.getAsJsonObject()); }
             catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: could not read massif {}", key, e); return NONE; }
+            if (m.style < 2 && !touchesExplored(m)) {
+                // planned before, but nothing of it was generated yet: it may still get the new look
+                m.style = 2; finishPath(m);
+                synchronized (this) { decisions.put(key, toJson(m)); saveDecisions(); }
+                AllayCompanions.LOG.info("Allay Companions: canyon at {} {} gets the new look (none of its land exists yet)", (int) m.cx, (int) m.cz);
+            }
+            return m;
         }
         Massif m = plan(ix, iz);                               // outside the lock: other cells can be planned at the same time
         if (m != NONE && touchesExplored(m)) {
@@ -182,14 +211,17 @@ public final class Verdon {
             var f = decisionFile();
             if (java.nio.file.Files.exists(f)) {
                 var o = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(f)).getAsJsonObject();
-                if (o.get("seed").getAsLong() == seed) for (var e : o.getAsJsonObject("cells").entrySet()) out.put(e.getKey(), e.getValue());
+                if (o.get("seed").getAsLong() == seed) {
+                    for (var e : o.getAsJsonObject("cells").entrySet()) out.put(e.getKey(), e.getValue());
+                    gridFromFile = o.has("grid") ? o.get("grid").getAsInt() : (out.isEmpty() ? 0 : CELL_LEGACY);
+                }
             }
         } catch (Exception e) { AllayCompanions.LOG.warn("Allay Companions: could not read verdon_massifs.json", e); }
         return out;
     }
     void saveDecisions() {
         try {
-            var o = new com.google.gson.JsonObject(); o.addProperty("seed", seed);
+            var o = new com.google.gson.JsonObject(); o.addProperty("seed", seed); o.addProperty("grid", cellSize());
             var c = new com.google.gson.JsonObject();
             for (var e : decisions.entrySet()) c.add(e.getKey(), e.getValue());
             o.add("cells", c);
@@ -208,7 +240,7 @@ public final class Verdon {
     /** Plan the massifs around a player in the background, long before their chunks are generated. */
     void planAround(int x, int z) {
         if (rs == null || WORLD_DIR == null) return;
-        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        int ix = Math.floorDiv(x, cellSize()), iz = Math.floorDiv(z, cellSize());
         for (int r = 0; r <= 2; r++) for (int a = -r; a <= r; a++) for (int b = -r; b <= r; b++) {
             if (Math.max(Math.abs(a), Math.abs(b)) != r) continue;
             int cx = ix + a, cz = iz + b;
@@ -251,35 +283,70 @@ public final class Verdon {
 
     Massif plan(int ix, int iz) {
         long h = hash(seed, ix, iz);
-        if (rnd(h, 0) > 0.7) return NONE;
+        boolean old = legacy();
+        if (rnd(h, 0) > (old ? 0.7 : 0.85)) return NONE;
         Massif m = new Massif();
-        m.R = 3000 + rnd(h, 1) * 3000;                     // slopes over 2,000-4,000 blocks (the top is the inner third)
-        m.H = 75 + rnd(h, 2) * 35;
-        m.cx = ix * (double) CELL + CELL * (0.25 + 0.5 * rnd(h, 3));
-        m.cz = iz * (double) CELL + CELL * (0.25 + 0.5 * rnd(h, 4));
+        m.style = 2;
+        if (old) {
+            m.R = 3000 + rnd(h, 1) * 3000;                 // slopes over 2,000-4,000 blocks (the top is the inner third)
+            m.H = 75 + rnd(h, 2) * 35;
+        } else {
+            m.R = 2000 + rnd(h, 1) * 1800;                 // closer together: slopes over 1,300-2,400 blocks
+            m.H = 105 + rnd(h, 2) * 40;                    // and higher
+        }
+        m.cx = ix * (double) cellSize() + cellSize() * (0.25 + 0.5 * rnd(h, 3));
+        m.cz = iz * (double) cellSize() + cellSize() * (0.25 + 0.5 * rnd(h, 4));
+        if (!old) {
+            // two massifs never grow into each other: where they would, only the one with the higher draw is made
+            double mine = rnd(h, 99);
+            for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+                if (a == 0 && b == 0) continue;
+                long hn = hash(seed, ix + a, iz + b);
+                if (rnd(hn, 0) > 0.85) continue;
+                double nr = 2000 + rnd(hn, 1) * 1800;
+                double ncx = (ix + a) * (double) cellSize() + cellSize() * (0.25 + 0.5 * rnd(hn, 3));
+                double ncz = (iz + b) * (double) cellSize() + cellSize() * (0.25 + 0.5 * rnd(hn, 4));
+                if (Math.hypot(ncx - m.cx, ncz - m.cz) < (m.R + nr) * 0.7 && rnd(hn, 99) > mine) return NONE;   // the cores would merge (slopes may meet)
+            }
+        }
         m.ph1 = rnd(h, 5) * 6.283; m.ph2 = rnd(h, 6) * 6.283; m.ph3 = rnd(h, 7) * 6.283; m.ph4 = rnd(h, 8) * 6.283;
         long t0 = System.currentTimeMillis();
-        // not in the sea, not on mountains that would go through the build limit
-        if (natural(m.cx, m.cz) < sea + 3) return NONE;
-        double high = 0;
-        for (int a = 0; a < 12; a++) for (double f : new double[]{0.15, 0.4}) {
-            double ang = a * Math.PI / 6;
-            high = Math.max(high, natural(m.cx + Math.cos(ang) * m.R * f, m.cz + Math.sin(ang) * m.R * f));
+        // not in the sea, not on mountains that would go through the build limit. In a new world a few spots in the cell
+        // are tried (the first one stays the same, so the neighbours' check above still holds for most of them)
+        double H0 = m.H, high = 0;
+        boolean ok = false;
+        for (int tryC = 0; tryC < (old ? 1 : 5) && !ok; tryC++) {
+            if (tryC > 0) {
+                m.cx = ix * (double) cellSize() + cellSize() * (0.2 + 0.6 * rnd(h, 40 + tryC));
+                m.cz = iz * (double) cellSize() + cellSize() * (0.2 + 0.6 * rnd(h, 50 + tryC));
+            }
+            if (natural(m.cx, m.cz) < sea + 3) continue;
+            high = 0;
+            for (int a = 0; a < 12; a++) for (double f : new double[]{0.15, 0.4}) {
+                double ang = a * Math.PI / 6;
+                high = Math.max(high, natural(m.cx + Math.cos(ang) * m.R * f, m.cz + Math.sin(ang) * m.R * f));
+            }
+            m.H = Math.min(H0, 300 - high);
+            ok = m.H >= (old ? 55 : 80);
         }
-        m.H = Math.min(m.H, 300 - high);
+        if (!ok) return NONE;
         m.high = high;
-        if (m.H < 55) return NONE;
         // the river: from water, through the middle, to water
+        // (a new world wants a long one: near the water at its ends the land is not lifted, so a short gorge stays low)
         List<double[]> best = null;
-        for (int tryA = 0; tryA < 4 && best == null; tryA++) {
+        double bestLen = 0, minLen = old ? 0 : 1100;
+        for (int tryA = 0; tryA < (old ? 4 : 8) && (best == null || bestLen < minLen); tryA++) {
             double a0 = rnd(h, 10 + tryA) * Math.PI;
             List<double[]> fwd = trace(m, a0, h, 1), back = fwd == null ? null : trace(m, a0 + Math.PI, h, -1);
             if (fwd == null || back == null) continue;
             List<double[]> all = new ArrayList<>();
             for (int i = back.size() - 1; i >= 1; i--) all.add(back.get(i));
             all.addAll(fwd);
-            best = all;
+            double len = 0;
+            for (int i = 1; i < all.size(); i++) len += Math.hypot(all.get(i)[0] - all.get(i - 1)[0], all.get(i)[1] - all.get(i - 1)[1]);
+            if (best == null || len > bestLen) { best = all; bestLen = len; }
         }
+        if (best != null && bestLen < minLen) { AllayCompanions.LOG.info("Allay Companions: no Verdon massif in cell {},{} (gorge only {} blocks)", ix, iz, (int) bestLen); return NONE; }
         if (best == null) { AllayCompanions.LOG.info("Allay Companions: no Verdon massif in cell {},{} (no water at both ends; {} ms)", ix, iz, System.currentTimeMillis() - t0); return NONE; }
         m.n = best.size(); m.px = new double[m.n]; m.pz = new double[m.n];
         for (int i = 0; i < m.n; i++) { m.px[i] = best.get(i)[0]; m.pz[i] = best.get(i)[1]; }
@@ -294,8 +361,11 @@ public final class Verdon {
                 double qx = m.px[i] + nx * 45 * sd, qz = m.pz[i] + nz * 45 * sd;
                 s = Math.min(s, natural(qx, qz) + liftAt(m, qx, qz));
             }
+            double lm = Math.max(liftMask(m.px[i] + nx * 95, m.pz[i] + nz * 95), liftMask(m.px[i] - nx * 95, m.pz[i] - nz * 95));
+            if (!old && lm < 0.85) s -= 1000;              // the Wizard's peak needs land that is really lifted (no river valley, no sea)
             if (s > bestS) { bestS = s; c = i; }
         }
+        if (bestS < -500) bestS += 1000;
         m.siteSurf = bestS < 0 ? sea + 60 : bestS;
         setSite(m, c);
         // a few rugged peaks along the rims, the first one (beside the quest site) holds the Wizard's lair in its snowy top
@@ -370,8 +440,38 @@ public final class Verdon {
             m.minX = Math.min(m.minX, m.px[i]); m.maxX = Math.max(m.maxX, m.px[i]); m.minZ = Math.min(m.minZ, m.pz[i]); m.maxZ = Math.max(m.maxZ, m.pz[i]);
         }
         m.ex0 = m.px[0]; m.ez0 = m.pz[0]; m.ex1 = m.px[m.n - 1]; m.ez1 = m.pz[m.n - 1];
+        if (m.style >= 2) {
+            m.wb2 = new double[m.n]; m.b1 = new double[m.n]; m.b2 = new double[m.n]; m.bwA = new double[m.n]; m.bwB = new double[m.n];
+            for (int i = 0; i < m.n; i++) {
+                // the river: 12-18 wide, with deep green pools where it widens
+                double pool = Math.pow(Math.max(0, Math.sin(i * 0.085 + m.ph4)), 6);
+                m.wb2[i] = 7 + 1.8 * Math.sin(i * 0.05 + m.ph3) + 0.8 * Math.sin(i * 0.17 + m.ph1) + 7 * pool;
+                // terraces: a first bench above the narrow lower gorge, a second one higher up; wide on one side, narrow on the other,
+                // swapping sides along the canyon, so one wall is a sheer cliff and the other steps up in green terraces
+                m.b1[i] = 26 + 14 * (0.5 + 0.5 * Math.sin(i * 0.021 + m.ph2)) + 4 * Math.sin(i * 0.11 + m.ph3);
+                m.b2[i] = m.b1[i] + 34 + 14 * (0.5 + 0.5 * Math.sin(i * 0.017 + m.ph1));
+                double sw = Math.sin(i * 0.028 + m.ph1);
+                m.bwA[i] = 3 + 15 * (0.5 + 0.5 * sw) + 2 * Math.sin(i * 0.23 + m.ph2);
+                m.bwB[i] = 3 + 15 * (0.5 - 0.5 * sw) + 2 * Math.sin(i * 0.19 + m.ph4);
+            }
+        }
         buildGrid(m);
     }
+    /** Whether another stretch of the same canyon passes close to path point i (a loop or hairpin: two canyons side by side). */
+    static boolean foldsBack(Massif m, int i) {
+        for (int j = 0; j < m.n; j++) if (Math.abs(j - i) > 25 && Math.hypot(m.px[j] - m.px[i], m.pz[j] - m.pz[i]) < 130) return true;
+        return false;
+    }
+
+    /** How sharply the canyon turns at path point i (radians), over about 50 blocks either way. */
+    static double bend(Massif m, int i) {
+        int a = Math.max(0, i - 6), b = Math.min(m.n - 1, i + 6);
+        double ax = m.px[i] - m.px[a], az = m.pz[i] - m.pz[a], bx = m.px[b] - m.px[i], bz = m.pz[b] - m.pz[i];
+        double la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
+        if (la < 1e-6 || lb < 1e-6) return 0;
+        return Math.acos(Math.max(-1, Math.min(1, (ax * bx + az * bz) / (la * lb))));
+    }
+
     static void setSite(Massif m, int c) {
         m.site = c; m.sx = m.px[c]; m.sz = m.pz[c];
         double tx = m.px[Math.min(m.n - 1, c + 1)] - m.px[Math.max(0, c - 1)], tz = m.pz[Math.min(m.n - 1, c + 1)] - m.pz[Math.max(0, c - 1)], l = Math.hypot(tx, tz);
@@ -382,6 +482,7 @@ public final class Verdon {
         for (var e : new Object[][]{{"cx", m.cx}, {"cz", m.cz}, {"R", m.R}, {"H", m.H}, {"ph1", m.ph1}, {"ph2", m.ph2}, {"ph3", m.ph3}, {"ph4", m.ph4}, {"high", m.high}, {"siteSurf", m.siteSurf}})
             o.addProperty((String) e[0], Math.round((Double) e[1] * 1000) / 1000.0);
         o.addProperty("site", m.site);
+        o.addProperty("style", m.style);
         var pts = new com.google.gson.JsonArray();
         for (int i = 0; i < m.n; i++) { pts.add(Math.round(m.px[i] * 100) / 100.0); pts.add(Math.round(m.pz[i] * 100) / 100.0); }
         o.add("path", pts);
@@ -395,6 +496,7 @@ public final class Verdon {
         m.cx = o.get("cx").getAsDouble(); m.cz = o.get("cz").getAsDouble(); m.R = o.get("R").getAsDouble(); m.H = o.get("H").getAsDouble();
         m.ph1 = o.get("ph1").getAsDouble(); m.ph2 = o.get("ph2").getAsDouble(); m.ph3 = o.get("ph3").getAsDouble(); m.ph4 = o.get("ph4").getAsDouble();
         m.high = o.get("high").getAsDouble(); m.siteSurf = o.get("siteSurf").getAsDouble();
+        m.style = o.has("style") ? o.get("style").getAsInt() : 1;
         var pts = o.getAsJsonArray("path");
         m.n = pts.size() / 2; m.px = new double[m.n]; m.pz = new double[m.n];
         for (int i = 0; i < m.n; i++) { m.px[i] = pts.get(2 * i).getAsDouble(); m.pz[i] = pts.get(2 * i + 1).getAsDouble(); }
@@ -407,7 +509,7 @@ public final class Verdon {
         return m;
     }
 
-    static final int MAXW = 110;
+    static final int MAXW = 150;
     void buildGrid(Massif m) {
         m.gx0 = (int) Math.floor((m.minX - MAXW) / 32); m.gz0 = (int) Math.floor((m.minZ - MAXW) / 32);
         m.gw = (int) Math.floor((m.maxX + MAXW) / 32) - m.gx0 + 1; m.gh = (int) Math.floor((m.maxZ + MAXW) / 32) - m.gz0 + 1;
@@ -433,14 +535,14 @@ public final class Verdon {
         if (a < 0 || b < 0 || a >= m.gw || b >= m.gh) return null;
         int[] segs = m.grid[b * m.gw + a];
         if (segs == null) return null;
-        double bd = 1e18, bt = 0; int bi = -1;
+        double bd = 1e18, bt = 0, bs = 1; int bi = -1;
         for (int i : segs) {
             double vx = m.px[i + 1] - m.px[i], vz = m.pz[i + 1] - m.pz[i], wx = x - m.px[i], wz = z - m.pz[i];
             double t = Math.max(0, Math.min(1, (wx * vx + wz * vz) / (vx * vx + vz * vz)));
             double dx = wx - vx * t, dz = wz - vz * t, d = dx * dx + dz * dz;
-            if (d < bd) { bd = d; bi = i; bt = t; }
+            if (d < bd) { bd = d; bi = i; bt = t; bs = vx * wz - vz * wx >= 0 ? 1 : -1; }
         }
-        return new double[]{Math.sqrt(bd), bi, bt};
+        return new double[]{Math.sqrt(bd), bi, bt, bs};
     }
 
     // ------------------------------------------------------------------ height
@@ -477,7 +579,7 @@ public final class Verdon {
     }
 
     float uplift(int x, int z, DensitySampler ridges, DensitySampler cont, SamplerContext ctx) {
-        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        int ix = Math.floorDiv(x, cellSize()), iz = Math.floorDiv(z, cellSize());
         double lift = 0;
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
             Massif m = cell(ix + a, iz + b);
@@ -507,9 +609,30 @@ public final class Verdon {
     /** Half-width of the gorge at height y, path point i: a river channel, then steep walls widening upwards. */
     double half(Massif m, int i, double y) { return m.wb[i] + Math.max(0, y - floor) * m.sl[i]; }
 
+    /** Half-width on this side of the river (q from near()), for either style. */
+    double halfAt(Massif m, double[] q, double x, double z, double y) {
+        int i = (int) q[1];
+        if (m.style < 2) return half(m, i, y);
+        double h2 = profile2(m, i, q.length > 3 ? q[3] : 1, y);
+        // around the quest site the first profile is kept, so the Wizard's ledge, cave and nest fit exactly as designed
+        double w = sstep(45, 110, Math.hypot(x - m.sx, z - m.sz));
+        return w >= 1 ? h2 : half(m, i, y) * (1 - w) + h2 * w;
+    }
+    /** Style 2: a narrow lower gorge with green pools (Torno), then terraces, the upper walls opening out on the terraced side. */
+    double profile2(Massif m, int i, double side, double y) {
+        double u = Math.max(0, y - floor);
+        double bw = side > 0 ? m.bwA[i] : m.bwB[i];
+        double open = (bw - 3) / 17.0;                                          // 0: the sheer side, 1: the terraced side
+        double h = m.wb2[i] + 0.09 * u + 3.0 * (1 - Math.exp(-u / 5.0));
+        h += bw * sstep(m.b1[i], m.b1[i] + 3, u) + (0.07 + 0.16 * open) * Math.max(0, u - m.b1[i]);
+        h += 0.8 * bw * sstep(m.b2[i], m.b2[i] + 3, u) + (0.05 + 0.22 * open) * Math.max(0, u - m.b2[i]);
+        if (h > 120) h = 120 + 25 * (1 - Math.exp(-(h - 120) / 25.0));         // stays inside the canyon's reach (MAXW)
+        return h;
+    }
+
     /** Columns near a gorge: {massif, nearest}. */
     Object[] gorgeNear(int x, int z) {
-        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        int ix = Math.floorDiv(x, cellSize()), iz = Math.floorDiv(z, cellSize());
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
             Massif m = cell(ix + a, iz + b);
             if (m == NONE || x < m.minX - MAXW || x > m.maxX + MAXW || z < m.minZ - MAXW || z > m.maxZ + MAXW) continue;
@@ -522,6 +645,15 @@ public final class Verdon {
     float carve(Massif m, double[] q, int x, int y, int z) {
         if (y < floor) return 1000f;
         int i = (int) q[1];
+        if (m.style >= 2) {
+            double hw = halfAt(m, q, x, z, y);
+            double calm = sstep(22, 48, Math.hypot(x - m.sx, z - m.sz));
+            // layered limestone: thin beds that stick out or are eaten back, a few big bulges and overhangs
+            double bed = Math.sin((y + 2.5 * noise3(x / 23.0, 0.5, z / 23.0)) * 0.9);
+            hw += calm * (2.4 * noise3(x / 17.0, y / 13.0, z / 17.0) + 0.7 * noise3(x / 6.0, y / 5.0, z / 6.0) + 0.6 * bed);
+            hw += 1.6 * Math.exp(-Math.max(0, y - sea) / 3.0);                 // undercut just above the water
+            return (float) Math.max(-1, Math.min(1000, (q[0] - hw) * 0.3));
+        }
         double hw = half(m, i, y);
         // rough walls: big bulges and small knobs, calm near the quest site (so the ledge and the cave fit)
         double calm = sstep(22, 48, Math.hypot(x - m.sx, z - m.sz));
@@ -531,8 +663,20 @@ public final class Verdon {
         return (float) Math.max(-1, Math.min(1000, (q[0] - hw) * 0.3));
     }
 
-    float carveTop(Massif m, double[] q) {
+    float carveTop(Massif m, double[] q) { return carveTop(m, q, m.px[(int) q[1]], m.pz[(int) q[1]]); }
+    float carveTop(Massif m, double[] q, double x, double z) {
         int i = (int) q[1];
+        if (m.style >= 2) {
+            // the height where the canyon is just as wide as this column is far from the river (it only widens upwards)
+            // measured 5 blocks closer to the river than the column is: the rough walls can open that far, and everything opened
+            // must count as open air above the surface, never as a cave the aquifers could fill with water at their own level
+            double d = q[0] - 5 * sstep(22, 48, Math.hypot(x - m.sx, z - m.sz));   // not around the quest site: its ledge needs its wall
+            if (d <= halfAt(m, q, x, z, floor)) return floor;
+            if (d >= halfAt(m, q, x, z, floor + 400)) return 10000f;
+            double lo = floor, hi = floor + 400;
+            for (int k = 0; k < 18; k++) { double mid = (lo + hi) / 2; if (halfAt(m, q, x, z, mid) < d) lo = mid; else hi = mid; }
+            return (float) lo;
+        }
         if (q[0] <= m.wb[i]) return floor;
         return (float) (floor + (q[0] - m.wb[i]) / m.sl[i]);
     }
@@ -592,7 +736,7 @@ public final class Verdon {
             return new DensitySampler() {
                 @Override public float sampleValue(SamplerContext ctx, int x, int y, int z) {
                     Object[] g = v.gorgeNear(x, z);
-                    return g == null ? 10000f : v.carveTop((Massif) g[0], (double[]) g[1]);
+                    return g == null ? 10000f : v.carveTop((Massif) g[0], (double[]) g[1], x, z);
                 }
                 @Override public void sampleVolume(SamplerContext ctx, DensityBuffer buf, DensityVolume vol) {
                     for (int a = 0; a < vol.sizeX(); a++) for (int b = 0; b < vol.sizeZ(); b++) {
@@ -610,7 +754,7 @@ public final class Verdon {
 
     /** How far up a peak this column is (0 = not on a peak, 1 = the top): rock above ~0.3, snow above ~0.55. */
     double peakFactor(int x, int z) {
-        int ix = Math.floorDiv(x, CELL), iz = Math.floorDiv(z, CELL);
+        int ix = Math.floorDiv(x, cellSize()), iz = Math.floorDiv(z, cellSize());
         double f = 0;
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
             Massif m = cell(ix + a, iz + b);
@@ -619,7 +763,7 @@ public final class Verdon {
                 double r = Math.hypot(x - p[0], z - p[1]);
                 if (r >= p[2]) continue;
                 double t = 1 - r / p[2], sh = t * t * (3 - 2 * t);
-                f = Math.max(f, Math.pow(sh, 1.5) * Math.min(1, p[3] / 60.0));
+                f = Math.max(f, Math.pow(sh, 1.5) * Math.min(1, p[3] / (legacy() ? 60.0 : 30.0)));   // a peak squeezed under the build limit is still a snowy top
             }
         }
         return f;
@@ -648,8 +792,8 @@ public final class Verdon {
     /** Massifs whose quest site lies in the given block square (for the structure). */
     List<Massif> sitesIn(int x0, int z0, int x1, int z1) {
         List<Massif> out = new ArrayList<>();
-        for (int ix = Math.floorDiv(x0, CELL) - 1; ix <= Math.floorDiv(x1, CELL) + 1; ix++)
-            for (int iz = Math.floorDiv(z0, CELL) - 1; iz <= Math.floorDiv(z1, CELL) + 1; iz++) {
+        for (int ix = Math.floorDiv(x0, cellSize()) - 1; ix <= Math.floorDiv(x1, cellSize()) + 1; ix++)
+            for (int iz = Math.floorDiv(z0, cellSize()) - 1; iz <= Math.floorDiv(z1, cellSize()) + 1; iz++) {
                 Massif m = cell(ix, iz);
                 if (m == NONE || m.peaks.length == 0) continue;
                 double mx = (m.sx + m.peaks[0][0]) / 2, mz = (m.sz + m.peaks[0][1]) / 2;
@@ -658,8 +802,8 @@ public final class Verdon {
         return out;
     }
     Massif massifNear(double x, double z, double r) {
-        for (int ix = Math.floorDiv((int) x, CELL) - 1; ix <= Math.floorDiv((int) x, CELL) + 1; ix++)
-            for (int iz = Math.floorDiv((int) z, CELL) - 1; iz <= Math.floorDiv((int) z, CELL) + 1; iz++) {
+        for (int ix = Math.floorDiv((int) x, cellSize()) - 1; ix <= Math.floorDiv((int) x, cellSize()) + 1; ix++)
+            for (int iz = Math.floorDiv((int) z, cellSize()) - 1; iz <= Math.floorDiv((int) z, cellSize()) + 1; iz++) {
                 Massif m = cell(ix, iz);
                 if (m != NONE && Math.hypot(m.sx - x, m.sz - z) < r) return m;
             }

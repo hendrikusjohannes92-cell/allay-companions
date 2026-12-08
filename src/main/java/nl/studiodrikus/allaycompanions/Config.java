@@ -37,12 +37,16 @@ public class Config {
     public int mindsRadius = 48;
     /** New canyons (with a quest site) appear while the world generates. Turn off for a world that should stay as it is. */
     public boolean generateGorges = true;
+    /** New canyons get a gorge village: round huts in the walls above the river, joined by rope bridges, with a boat dock. */
+    public boolean gorgeVillages = true;
     /** Routine notes (warnings, "placed 3 torches", "I'm back") go to the action bar above the hotbar instead of chat. */
     public boolean quietMode = true;
     /** Longest errand (fetch from / bring to the chest room), in blocks along the fastest route. 0 = no limit. */
     public int errandMaxDistance = 0;
     /** How fast it travels on errands while out of sight, in blocks per second. */
     public double errandSpeed = 8.0;
+    /** The companion wears a leather shoulder bag and carries a lantern (item displays; the bag comes with the resource pack). */
+    public boolean costume = true;
     /** In a chest room (chests with signs) it sorts what is in its bag into the right chests by itself. */
     public boolean autoSort = true;
     public int defendRange = 12;

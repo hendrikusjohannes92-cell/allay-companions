@@ -679,6 +679,7 @@ public final class Minds {
             }
         }
         fleeing.values().removeIf(f -> tick > (long) f[1] + 200);
+        shelterAtNight();
         for (ServerPlayer p : players()) {
             ServerLevel lv = (ServerLevel) p.level();
             for (AbstractVillager v : lv.getEntitiesOfClass(AbstractVillager.class, p.getBoundingBox().inflate(radius), LivingEntity::isAlive)) {
@@ -696,8 +697,12 @@ public final class Minds {
         if (alarmed.containsKey(from.getUUID()) && tick - alarmed.get(from.getUUID()) < 40) return;
         alarmed.put(from.getUUID(), tick);
         // the others run with it, away from the danger (to where the village is, not into the wild)
+        boolean night = night(lv);
         for (AbstractVillager o : lv.getEntitiesOfClass(AbstractVillager.class, from.getBoundingBox().inflate(24), LivingEntity::isAlive)) {
-            Vec3 away = DefaultRandomPos.getPosAway(o, 14, 6, threat.position());
+            if (night && !lv.canSeeSky(o.blockPosition())) { alarmed.put(o.getUUID(), tick); continue; }   // at night, inside is the safe place: stay there
+            Vec3 away = night ? shelter(lv, o) : null;
+            if (away != null && away.distanceToSqr(threat.position()) < 9) away = null;
+            if (away == null) away = DefaultRandomPos.getPosAway(o, 14, 6, threat.position());
             if (away == null) {                                                    // no random spot found: straight away from it
                 Vec3 d = o.position().subtract(threat.position()).multiply(1, 0, 1);
                 if (d.lengthSqr() < 1e-3) d = new Vec3(1, 0, 0);
@@ -714,6 +719,51 @@ public final class Minds {
         if (threat instanceof net.minecraft.world.entity.player.Player pl) grudge.put(pl.getUUID(), tick + 300);
         for (IronGolem g : lv.getEntitiesOfClass(IronGolem.class, from.getBoundingBox().inflate(48), LivingEntity::isAlive))
             if (g.getTarget() == null || !g.getTarget().isAlive()) g.setTarget(threat);
+    }
+
+
+    // ------------------------------------------------------------------ villagers go inside at dusk (and stay in when a monster comes)
+    /** From dusk to dawn, or in a thunderstorm. */
+    static boolean night(ServerLevel lv) { long t = lv.getOverworldClockTime() % 24000; return t >= 11800 && t <= 23300 || lv.isThundering(); }
+    final Map<UUID, Object[]> shelters = new HashMap<>();                    // villager -> {spot, until}
+    /** Where it is safe for this villager: its own bed, else the nearest spot under a roof. */
+    Vec3 shelter(ServerLevel lv, AbstractVillager v) {
+        if (v instanceof net.minecraft.world.entity.npc.villager.Villager vv) {
+            var home = vv.getBrain().getMemory(MemoryModuleType.HOME);
+            if (home.isPresent() && home.get().dimension() == lv.dimension() && home.get().pos().distSqr(v.blockPosition()) < 64 * 64) {
+                Vec3 b = standable(v, Vec3.atBottomCenterOf(home.get().pos()));
+                return b != null ? b : Vec3.atBottomCenterOf(home.get().pos());
+            }
+        }
+        Object[] c = shelters.get(v.getUUID());
+        if (c != null && tick < (long) c[1]) return (Vec3) c[0];
+        BlockPos at = v.blockPosition(); Vec3 best = null; double bd = 1e9;
+        for (BlockPos q : BlockPos.betweenClosed(at.offset(-16, -3, -16), at.offset(16, 3, 16))) {
+            double d = q.distSqr(at);
+            if (d >= bd || lv.canSeeSky(q)) continue;
+            if (!lv.getBlockState(q.below()).isSolid() || !lv.getBlockState(q).getCollisionShape(lv, q).isEmpty() || !lv.getBlockState(q.above()).getCollisionShape(lv, q.above()).isEmpty()
+                    || !lv.getFluidState(q).isEmpty() || lv.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, q) < 8) continue;   // a lit room, not a cave
+            bd = d; best = new Vec3(q.getX() + 0.5, q.getY(), q.getZ() + 0.5);
+        }
+        shelters.put(v.getUUID(), new Object[]{best, tick + 1200});
+        return best;
+    }
+    public final Map<UUID, Vec3> goingInside = new HashMap<>();
+    void shelterAtNight() {
+        goingInside.clear();
+        for (ServerPlayer p : players()) {
+            ServerLevel lv = (ServerLevel) p.level();
+            if (!night(lv)) continue;
+            for (AbstractVillager v : lv.getEntitiesOfClass(AbstractVillager.class, p.getBoundingBox().inflate(radius), LivingEntity::isAlive)) {
+                if (fleeing.containsKey(v.getUUID()) || v.isSleeping() || !lv.canSeeSky(v.blockPosition())) continue;
+                if (v instanceof net.minecraft.world.entity.npc.villager.Villager vv && vv.isTrading()) continue;
+                Vec3 in = shelter(lv, v);
+                if (in == null) continue;
+                goingInside.put(v.getUUID(), in);
+                v.getBrain().setMemoryWithExpiry(MemoryModuleType.WALK_TARGET, new WalkTarget(in, v.isBaby() ? 0.8f : 0.6f, 0), 40);
+            }
+        }
+        if (tick % 2400 == 0) shelters.values().removeIf(c -> tick > (long) c[1]);
     }
 
     // ================================================================== for the self-test and /allaycompanions minds
@@ -898,9 +948,10 @@ public final class Minds {
     /** remembered per golem and target: {1 reachable / 0 not, until when} */
     final Map<String, long[]> reachMemo = new HashMap<>();
     /** can the golem walk to it? sight is not enough (a cave below, a fence) and no sight is not a no (round a corner) */
-    boolean reaches(IronGolem g, Mob t) {
+    public boolean reaches(IronGolem g, Mob t) {
         if (g.distanceTo(t) < 2.5) return true;
         if (Math.abs(t.getY() - g.getY()) > 8) return false;                 // a cave far below or a cliff above
+        if (g.distanceTo(t) > 14) return true;                               // too far for the pathfinder to tell yet: go, and ask again closer by
         String k = g.getUUID() + "|" + t.getUUID();
         long[] m = reachMemo.get(k);
         if (m != null && m[1] >= tick) return m[0] == 1;

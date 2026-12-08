@@ -1,0 +1,794 @@
+{
+ "textures": {
+  "bag": "allay_companions:item/allay_bag",
+  "particle": "allay_companions:item/allay_bag"
+ },
+ "elements": [
+  {
+   "name": "bag",
+   "from": [
+    8.9,
+    0.6,
+    5.8
+   ],
+   "to": [
+    11.9,
+    3.1,
+    7.6
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "bag bottom",
+   "from": [
+    9.15,
+    0.35,
+    6.05
+   ],
+   "to": [
+    11.65,
+    0.6,
+    7.35
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      0,
+      8,
+      8
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "flap",
+   "from": [
+    8.8,
+    2.0,
+    5.6
+   ],
+   "to": [
+    12.0,
+    3.3,
+    7.7
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "flap lip",
+   "from": [
+    9.2,
+    1.55,
+    5.55
+   ],
+   "to": [
+    11.6,
+    2.05,
+    5.75
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      8,
+      0,
+      16,
+      8
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "buckle",
+   "from": [
+    10.1,
+    1.6,
+    5.4
+   ],
+   "to": [
+    10.7,
+    2.2,
+    5.55
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "ring right",
+   "from": [
+    8.75,
+    2.9,
+    6.5
+   ],
+   "to": [
+    8.95,
+    3.3,
+    6.9
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "ring left",
+   "from": [
+    11.85,
+    2.9,
+    6.5
+   ],
+   "to": [
+    12.05,
+    3.3,
+    6.9
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    }
+   }
+  },
+  {
+   "name": "strap front",
+   "from": [
+    6.1,
+    3.35,
+    6.7
+   ],
+   "to": [
+    10.5,
+    4.05,
+    7.0
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    }
+   },
+   "rotation": {
+    "angle": -22.5,
+    "axis": "z",
+    "origin": [
+     8.3,
+     3.7,
+     6.85
+    ]
+   }
+  },
+  {
+   "name": "strap buckle",
+   "from": [
+    7.9,
+    3.5,
+    6.55
+   ],
+   "to": [
+    8.6,
+    4.05,
+    6.7
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      10,
+      4,
+      14
+     ],
+     "texture": "#bag"
+    }
+   },
+   "rotation": {
+    "angle": -22.5,
+    "axis": "z",
+    "origin": [
+     8.3,
+     3.7,
+     6.85
+    ]
+   }
+  },
+  {
+   "name": "strap back",
+   "from": [
+    6.1,
+    3.35,
+    9.0
+   ],
+   "to": [
+    10.5,
+    4.05,
+    9.3
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    }
+   },
+   "rotation": {
+    "angle": -22.5,
+    "axis": "z",
+    "origin": [
+     8.3,
+     3.7,
+     9.15
+    ]
+   }
+  },
+  {
+   "name": "strap shoulder",
+   "from": [
+    6.0,
+    4.25,
+    6.7
+   ],
+   "to": [
+    6.8,
+    4.75,
+    9.3
+   ],
+   "faces": {
+    "north": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "south": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "east": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "west": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "up": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    },
+    "down": {
+     "uv": [
+      0,
+      8,
+      8,
+      10
+     ],
+     "texture": "#bag"
+    }
+   }
+  }
+ ]
+}

@@ -131,11 +131,14 @@ final class Quest {
         Site s = new Site();
         s.dim = lv.dimension().identifier().toString(); s.dx = 0; s.dz = 1;
         fill(lv, o.offset(-4, -1, -4), o.offset(4, 14, 4), "minecraft:stone");
-        fill(lv, o.offset(-2, 15, -2), o.offset(2, 15, 2), "minecraft:coarse_dirt");
-        fill(lv, o.offset(-2, 16, -2), o.offset(2, 16, 2), "minecraft:hay_block outline");
-        fill(lv, o.offset(-1, 16, -1), o.offset(1, 16, 1), "minecraft:air");
+        fill(lv, o.offset(-4, 15, -4), o.offset(4, 15, 4), "minecraft:stone");
+        for (Nest.Part q : Nest.design(o.getX() * 31L + o.getZ())) {
+            BlockPos at = o.offset(q.dx(), 16 + q.dy(), q.dz());
+            if (q.state() == null) { if (lv.getBlockState(at).canBeReplaced()) lv.setBlock(at, Blocks.COARSE_DIRT.defaultBlockState(), 2); }
+            else if (Math.hypot(q.dx(), q.dz()) <= 4.2) lv.setBlock(at, q.state(), 2);
+        }
         s.nest = o.offset(0, 16, 0);
-        fill(lv, o.offset(5, 6, -1), o.offset(7, 6, 1), "minecraft:stone");
+        set(lv, o.offset(6, 6, 0), "minecraft:stone");                 // one block of rock jutting out of the wall
         s.ledge = o.offset(6, 7, 0);
         BlockPos L = o.offset(0, -14, 24);
         fill(lv, L.offset(-LAIR_R - 2, -2, -LAIR_R - 2), L.offset(LAIR_R + 2, 8, LAIR_R + 2), "minecraft:deepslate");
@@ -160,6 +163,38 @@ final class Quest {
         return s;
     }
 
+    /** Whether the ledge's rock is part of a wall (rock 2-3 blocks to one side of it), not a lump floating in the air. */
+    static boolean againstWall(ServerLevel lv, BlockPos ledge) {
+        BlockPos b = ledge.below();
+        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) for (int k = 2; k <= 3; k++) if (lv.getBlockState(b.relative(dir, k)).isSolid()) return true;
+        return false;
+    }
+
+    /** The ledge is planned from the canyon's shape; where the real wall stands elsewhere (a bend, a cave, another mod's terrain),
+     *  the ledge moves to the nearest real wall at about the same height, with open air in front: a block of rock jutting out of it. */
+    void fixLedge(ServerLevel lv, Site s) {
+        if (againstWall(lv, s.ledge)) return;
+        BlockPos c = s.center; int y0 = s.ledge.getY();
+        for (int r = 3; r <= 40; r++) for (int dy : new int[]{0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6}) {
+            for (int a = -r; a <= r; a++) for (int e = 0; e < 4; e++) {
+                int x = c.getX() + (e == 0 ? a : e == 1 ? r : e == 2 ? -a : -r), z = c.getZ() + (e == 0 ? -r : e == 1 ? a : e == 2 ? r : -a);
+                BlockPos p = new BlockPos(x, y0 + dy, z), b = p.below();
+                if (!lv.getBlockState(p).isAir() || !lv.getBlockState(p.above()).isAir() || !lv.getBlockState(b).isAir()) continue;
+                for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    boolean wall = true;
+                    for (int k = 1; k <= 3 && wall; k++) { net.minecraft.world.level.block.state.BlockState w = lv.getBlockState(b.relative(dir, k)); wall = w.isSolidRender() && !w.hasBlockEntity(); }
+                    if (!wall || !lv.getBlockState(b.relative(dir.getOpposite())).isAir() || !lv.getBlockState(b.below()).isAir()) continue;
+                    net.minecraft.world.level.block.state.BlockState rock = lv.getBlockState(b.relative(dir, 1));
+                    if (rock.is(net.minecraft.tags.BlockTags.DIRT) || rock.is(net.minecraft.tags.BlockTags.LEAVES) || rock.is(net.minecraft.tags.BlockTags.LOGS)) rock = Blocks.STONE.defaultBlockState();
+                    lv.setBlock(b, rock, 3);
+                    AllayCompanions.LOG.info("Allay Companions: the baby vulture's ledge moved to a real wall at {}", p.toShortString());
+                    s.ledge = p.immutable(); save();
+                    return;
+                }
+            }
+        }
+    }
+
     /** First time a player comes near: the caged allays, the baby, a spirit at the rim and the vultures over the gorge. */
     void prepare(Site s) {
         ServerLevel lv = level(s);
@@ -168,9 +203,12 @@ final class Quest {
             lv.getChunk(s.nest.getX() >> 4, s.nest.getZ() >> 4);           // (load it: a height read from an unloaded chunk is the bottom of the world)
             int h = lv.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, s.nest.getX(), s.nest.getZ());
             int y = h;
-            for (int k = 0; k < 10; k++) if (lv.getBlockState(new BlockPos(s.nest.getX() + 2, h - k, s.nest.getZ())).is(Blocks.HAY_BLOCK)) { y = h - k; break; }
+            boolean found = false;
+            for (int k = -1; k < 12 && !found; k++) if (lv.getBlockState(new BlockPos(s.nest.getX(), h - k, s.nest.getZ())).is(Blocks.CARPET.brown())) { y = h - k; found = true; }
+            for (int k = 0; k < 10 && !found; k++) if (lv.getBlockState(new BlockPos(s.nest.getX() + 2, h - k, s.nest.getZ())).is(Blocks.HAY_BLOCK)) { y = h - k; found = true; }   // an older nest
             s.nest = new BlockPos(s.nest.getX(), y, s.nest.getZ());
         }
+        fixLedge(lv, s);
         rebuildCages(lv, s);
         resetBaby(lv, s);
         c.run(in(lv) + String.format(Locale.ROOT, "summon minecraft:allay %.1f %.1f %.1f {Tags:[\"%s\",\"%s\"],NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Invulnerable:1b}",
@@ -294,7 +332,7 @@ final class Quest {
             if (v == null) return null;
             Verdon.Massif best = null; double bd = 1e18;
             for (int a = -2; a <= 2; a++) for (int b = -2; b <= 2; b++) {
-                Verdon.Massif m = v.cell(Math.floorDiv(p.getBlockX(), Verdon.CELL) + a, Math.floorDiv(p.getBlockZ(), Verdon.CELL) + b);
+                Verdon.Massif m = v.cell(Math.floorDiv(p.getBlockX(), v.cellSize()) + a, Math.floorDiv(p.getBlockZ(), v.cellSize()) + b);
                 if (m == Verdon.NONE) continue;
                 double d = Math.hypot(m.sx - p.getX(), m.sz - p.getZ());
                 if (d < bd) { bd = d; best = m; }

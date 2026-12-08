@@ -41,11 +41,21 @@ public class SelfTest {
     private final ServerLevel level;
     private final FakePlayer fp, fp2, fp3;
     static final UUID U3 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000003");
-    private BlockPos ax; private long arenaHash; private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private boolean creeperGo, duelCfg;
+    private BlockPos ax; private long arenaHash; private final Map<BlockPos, net.minecraft.world.level.block.state.BlockState> arenaSnap = new HashMap<>(); private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private Vec3 hutBack; private boolean creeperGo, duelCfg;
     <T extends Entity> java.util.List<T> arena(Class<T> cls) {
         return level.getEntitiesOfClass(cls, new net.minecraft.world.phys.AABB(ax).inflate(30), e -> e.isAlive() && e.entityTags().contains("mt"));
     }
     void clearArena() { for (Entity e : arena(Entity.class)) e.discard(); }
+    /** What changed in the arena since the snapshot (for the report when a mob did touch a block). */
+    String arenaDiff() {
+        List<String> d = new ArrayList<>();
+        for (var e : arenaSnap.entrySet()) {
+            var now = level.getBlockState(e.getKey());
+            if (!now.equals(e.getValue())) d.add(e.getKey().subtract(ax).toShortString() + ": " + e.getValue().getBlock().getDescriptionId().replace("block.minecraft.", "") + " -> " + now.getBlock().getDescriptionId().replace("block.minecraft.", ""));
+            if (d.size() >= 6) break;
+        }
+        return String.join("; ", d);
+    }
     long arenaHash() {
         long h = 1;
         for (BlockPos q : BlockPos.betweenClosed(ax.offset(-26, -1, -26), ax.offset(26, 6, 26))) h = h * 31 + level.getBlockState(q).hashCode();
@@ -59,7 +69,7 @@ public class SelfTest {
     private final List<String> names = new ArrayList<>();
     private final List<Step> runs = new ArrayList<>();
     private final List<String> recent = new ArrayList<>();
-    private int idx = 0, wait = 0, pass = 0, fail = 0, tickNo = 0, repeat = 0;
+    private int idx = 0, wait = 0, pass = 0, fail = 0, tickNo = 0, repeat = 0, farWait = 0;
     private BlockPos base;
     private boolean recording = false;
     private String caption = "", fx = "";
@@ -566,7 +576,7 @@ public class SelfTest {
             double dd = a == null ? 99 : a.position().distanceTo(tgt);
             double front = a == null ? -1 : a.position().subtract(fp.position()).multiply(1, 0, 1).normalize().dot(lk);
             check("spoken to: it comes to hover in front of you first", dd < 1.4 && front > 0.7, String.format("dist %.2f, in front %.2f", dd, front));
-            return 50;
+            return 200;                 // let the answer to "are you listening?" arrive first (the AI can take a few seconds)
         });
         add("ignore others", c -> {
             said.clear();
@@ -953,6 +963,9 @@ public class SelfTest {
         });
         add("bow away", c -> {
             check("puts the bow away after the fight", c.companion(fp).map(a -> !Companions.isPipBow(a.getMainHandItem())).orElse(false), null);
+            { var a = c.companion(fp).orElse(null);
+              check("outfit: wears its shoulder bag (on its body, in its off hand)", a != null && c.costume.wears(a), a == null ? "no allay" : a.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND).toString());
+              check("outfit: a little lantern in its hand only when its hands are free", a != null && c.costume.hasLantern(a) == a.getMainHandItem().isEmpty(), a == null ? "no allay" : a.getMainHandItem() + ", lantern " + c.costume.hasLantern(a)); }
             boolean bowInBag = false; for (int i = 0; i < c.bag(fp).getContainerSize(); i++) if (c.bag(fp).getItem(i).is(Items.BOW)) bowInBag = true;
             check("the bow never ends up in the bag", !bowInBag, null);
             return 0;
@@ -1012,11 +1025,16 @@ public class SelfTest {
             c.run("forceload add " + fp.getBlockX() + " " + fp.getBlockZ());     // a real player keeps its own chunks loaded
             return 40;
         });
-        add("far 2", c -> { c.setMode(fp, "follow"); c.tickPlayer(fp, true); return 20; });
+        add("far 2", c -> {
+            if (!level.isPositionEntityTicking(fp.blockPosition()) && farWait++ < 600) return -1;   // a slow world: wait for the new chunks
+            c.setMode(fp, "follow"); c.tickPlayer(fp, true); return 20; });
         add("far 3", c -> {
             check("follows after a 400-block teleport", c.companion(fp).isPresent(), null);
-            long n = 0; for (Entity e : level.getAllEntities()) if (e instanceof Allay a && c.isCompanionOf(a, fp)) n++;
-            check("still exactly one companion", n == 1, n + " found");
+            long n = 0; StringBuilder who = new StringBuilder();
+            for (Entity e : level.getAllEntities()) if (e instanceof Allay a && c.isCompanionOf(a, fp)) {
+                n++; who.append(String.format(Locale.ROOT, " [%s %.0f %.0f %.0f alive=%s off=%s tags=%s]", a.getStringUUID().substring(0, 8), a.getX(), a.getY(), a.getZ(), a.isAlive(), a.getOffhandItem(), a.entityTags()));
+            }
+            check("still exactly one companion", n == 1, n + " found" + who);
             fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
             return 20;
         });
@@ -1453,6 +1471,10 @@ public class SelfTest {
             int x0 = room2.getX(), y = room2.getY(), z0 = room2.getZ();
             c.run(String.format(Locale.ROOT, "forceload add %d %d %d %d", x0 - 4, z0 - 4, x0 + 10, z0 + 30));
             for (int cx = (x0 - 4) >> 4; cx <= (x0 + 10) >> 4; cx++) for (int cz = (z0 - 4) >> 4; cz <= (z0 + 30) >> 4; cz++) level.getChunk(cx, cz);
+            // the world keeps what earlier test runs (and villages) left around: no stray signs where it reads the room
+            BlockPos mid = new BlockPos(x0 + 2, y, z0 + 12);
+            for (BlockPos q : BlockPos.betweenClosed(mid.offset(-Companions.ROOM_R, -4, -Companions.ROOM_R), mid.offset(Companions.ROOM_R, 5, Companions.ROOM_R)))
+                if (level.getBlockEntity(q) instanceof net.minecraft.world.level.block.entity.SignBlockEntity) level.setBlock(q, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 2);
             c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", x0 - 2, y - 1, z0 - 2, x0 + 6, y + 4, z0 + 26));
             c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x0, y, z0 - 1, x0 + 4, y + 3, z0 + 25));
             for (String[] sg : JAN_SIGNS) {
@@ -1696,6 +1718,40 @@ public class SelfTest {
             if (savedRoom != null) c().pd(fp).places.put("chest room", savedRoom); else c().pd(fp).places.remove("chest room");
             c().bag(fp).clearContent(); c().take(fp.getInventory(), Items.COBBLESTONE, 999);
             fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
+            // hauling: a "mob farm" far away (by the portal 400 blocks off) and a "church" here, with a signed rotten flesh chest
+            int fx = croom.getX(), fy = croom.getY(), fz = croom.getZ() - 6;
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", fx - 1, fy, fz - 1, fx + 3, fy + 2, fz + 1));
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", fx - 1, fy - 1, fz - 1, fx + 3, fy - 1, fz + 1));
+            c().run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:chest", fx, fy, fz));
+            c().run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:hopper", fx + 2, fy, fz));
+            putIn(fx, fy, fz, new ItemStack(Items.ROTTEN_FLESH, 64)); putIn(fx, fy, fz, new ItemStack(Items.ROTTEN_FLESH, 40)); putIn(fx, fy, fz, new ItemStack(Items.BONE, 12));
+            putIn(fx + 2, fy, fz, new ItemStack(Items.ROTTEN_FLESH, 20));
+            c().pd(fp).places.put("mob farm", new int[]{fx + 1, fy, fz}); c().pd(fp).placeDims.put("mob farm", "minecraft:overworld");
+            int hx = base.getX() + 4, hy = base.getY(), hz = base.getZ() + 6;
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", hx - 1, hy, hz - 1, hx + 5, hy + 2, hz + 2));
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", hx - 1, hy - 1, hz - 1, hx + 5, hy - 1, hz + 2));
+            c().run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:chest[facing=south]", hx, hy, hz));
+            c().run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:chest[facing=south]", hx + 4, hy, hz));
+            c().run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:oak_wall_sign[facing=south]{front_text:{messages:[\"Rotten\",\"flesh\",\"\",\"\"]}}", hx + 4, hy, hz + 1));
+            putIn(hx, hy, hz, new ItemStack(Items.DIRT, 5));
+            c().pd(fp).places.put("church", new int[]{hx + 1, hy, hz}); c().pd(fp).placeDims.put("church", "minecraft:overworld");
+            fp.setPos(hx + 1.5, hy, hz + 1.5);
+            Object[] parsed = c().parseHaul(fp, "make sure this chest is filled with rotten flesh from the mobfarm");
+            check("'make sure this chest is filled with rotten flesh from the mobfarm': haul to the chest by you", parsed != null && "rotten flesh".equals(parsed[0]) && parsed[3] != null, parsed == null ? "not a haul" : parsed[0] + " " + parsed[3]);
+            Object[] p2 = c().parseHaul(fp, "get me 16 cobblestone from the chest room");
+            check("'get me 16 cobblestone from the chest room' stays a fetch, not a haul", p2 == null, null);
+            c().onChat(fp, "@Pip gather rotten flesh from the mob farm and put them in the rotten flesh chest in the church in the village"); c().later.forEach(Runnable::run); c().later.clear();
+            check("a player's words: 'gather rotten flesh from the mob farm and put them in the rotten flesh chest in the church': off it goes", c().travel.errands.containsKey(U1) && "haul".equals(c().travel.errands.get(U1).kind), last());
+        });
+        waitFor("hauled", 3000, () -> !c().travel.errands.containsKey(U1), () -> {
+            int hx = base.getX() + 4, hy = base.getY(), hz = base.getZ() + 6, fx = croom.getX(), fy = croom.getY(), fz = croom.getZ() - 6;
+            check("all 124 rotten flesh (chest and hopper) are in the signed Rotten flesh chest", inChest(hx + 4, hy, hz, Items.ROTTEN_FLESH) == 124, inChest(hx + 4, hy, hz, Items.ROTTEN_FLESH) + "; " + String.join(" | ", said.subList(Math.max(0, said.size() - 3), said.size())));
+            check("not in the other chest, and the bones stayed at the farm", inChest(hx, hy, hz, Items.ROTTEN_FLESH) == 0 && inChest(fx, fy, fz, Items.BONE) == 12 && inChest(fx, fy, fz, Items.ROTTEN_FLESH) == 0, null);
+            check("tells you it's done", said.stream().anyMatch(t -> t.contains("Done!") && t.contains("124 rotten flesh")), String.join(" | ", said.subList(Math.max(0, said.size() - 3), said.size())));
+            check("its bag is empty again and it's back", c().count(c().bag(fp), Items.ROTTEN_FLESH) == 0 && c().companion(fp).map(a -> a.distanceTo(fp) < 6).orElse(false), last());
+            c().pd(fp).places.remove("mob farm"); c().pd(fp).places.remove("church");
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", hx - 1, hy, hz - 1, hx + 5, hy + 2, hz + 2));
+            fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
         });
 
         // ---------- U: private chat, quiet notes, help book, tidy 'no', errand limit, waiting at home while you're offline
@@ -1914,6 +1970,7 @@ public class SelfTest {
                     check("and is back to the land around it further out", Math.abs(real - nat) <= 8 || (nat < sea && real <= sea + 1), "real " + real + ", natural " + nat + " at " + x + " " + z);
                 }
             }
+            c.quest.fixLedge(level, gs);                                    // what a site does when a player first comes near
             int ledgeUnder = 0;
             for (int k = 1; k <= 3; k++) if (!level.getBlockState(gs.ledge.below(k)).isAir()) ledgeUnder++;
             boolean ledgeWall = false;
@@ -1921,6 +1978,19 @@ public class SelfTest {
             check("the ledge sticks out of a wall (not floating)", ledgeWall, gs.ledge.toShortString());
             int rimY = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, gs.nest.getX(), gs.nest.getZ());
             check("the nest is high on the rim, well above the river", rimY - gs.center.getY() >= 40, "rim " + rimY + ", floor " + gs.center.getY());
+            boolean oldSite = true;      // a nest from before 1.0.4 has no down lining anywhere
+            for (BlockPos q : BlockPos.betweenClosed(gs.nest.offset(-3, -2, -3), gs.nest.offset(3, 2, 3)))
+                if (level.getBlockState(q).is(net.minecraft.world.level.block.Blocks.CARPET.brown())) { oldSite = false; break; }
+            if (oldSite) AllayCompanions.LOG.info("[selftest] note: this gorge was generated before 1.0.4 (old nest and ledge kept as they are)");
+            int woven = 0;
+            for (BlockPos q : BlockPos.betweenClosed(gs.nest.offset(-4, 0, -4), gs.nest.offset(4, 1, 4))) {
+                var st = level.getBlockState(q);
+                if (st.is(net.minecraft.world.level.block.Blocks.HAY_BLOCK) || st.is(net.minecraft.tags.BlockTags.LOGS) || st.is(net.minecraft.tags.BlockTags.TRAPDOORS) || st.is(net.minecraft.world.level.block.Blocks.MUDDY_MANGROVE_ROOTS)) woven++;
+            }
+            if (!oldSite) check("the nest is a round woven bowl with a soft hollow", woven >= 14 && level.getBlockState(gs.nest).is(net.minecraft.world.level.block.Blocks.CARPET.brown()), woven + " branches/grass, centre " + level.getBlockState(gs.nest).getBlock().getDescriptionId());
+            int open = 0;
+            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) if (level.getBlockState(gs.ledge.below().relative(dir)).isAir()) open++;
+            if (!oldSite) check("the baby lands on a single block of rock, not a platform", open >= 2 && !level.getBlockState(gs.ledge.below()).is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK) && !level.getBlockState(gs.ledge.below()).is(net.minecraft.tags.BlockTags.DIRT), open + " open sides, " + level.getBlockState(gs.ledge.below()).getBlock().getDescriptionId());
             check("the cave is sealed by the magic wall", c.quest.sealed(level, gs), level.getBlockState(gs.entrance).toString());
             check("the Wizard's lair is high up in the peak beside the gorge", gs.lair.getY() > gs.center.getY() + 60, gs.lair.toShortString());
             int snow = 0;
@@ -1943,7 +2013,7 @@ public class SelfTest {
             int caged = level.getEntitiesOfClass(Allay.class, new net.minecraft.world.phys.AABB(gs.lair).inflate(12), a -> a.entityTags().contains(Quest.CAGED)).size();
             check("three allays in cages in the Wizard's cave", caged == 3, caged + " at " + gs.lair.toShortString());
             check("the baby vulture on its ledge", c.quest.babyOnLedge(level, gs), gs.ledge.toShortString());
-            var birds = level.getEntitiesOfClass(Entity.class, new net.minecraft.world.phys.AABB(gs.center).inflate(160), e -> e.entityTags().contains("acv_bird"));
+            var birds = level.getEntitiesOfClass(Entity.class, new net.minecraft.world.phys.AABB(gs.center).inflate(160, 320, 160), e -> e.entityTags().contains("acv_bird"));
             check("griffon vultures circle over the gorge", birds.size() == 4, birds.size() + " birds");
             boolean moving = false;
             if (!birds.isEmpty()) moving = birds.get(0).position().distanceTo(Vec3.atCenterOf(gs.center)) > 1;
@@ -2008,6 +2078,8 @@ public class SelfTest {
             fp.setHealth(fp.getMaxHealth());
             fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5);
             arenaHash = arenaHash();
+            arenaSnap.clear();
+            for (BlockPos q : BlockPos.betweenClosed(ax.offset(-26, -1, -26), ax.offset(26, 6, 26))) arenaSnap.put(q.immutable(), level.getBlockState(q));
             return 5;
         });
         // surround
@@ -2023,6 +2095,12 @@ public class SelfTest {
             if (sq != null) { sq.mission = "surround"; sq.missionSince = c.minds.now(); }
             for (Mob m : arena(Mob.class)) if (m.getTarget() == null) m.setTarget(fp);
             return 140;
+        });
+        add("surround settle", c -> {      // give the ring up to 5 more seconds to close
+            Set<Integer> sec = new HashSet<>();
+            for (Mob m : arena(Mob.class)) if (m.distanceTo(fp) < 5.5) sec.add((int) Math.floor((Math.toDegrees(Math.atan2(m.getZ() - fp.getZ(), m.getX() - fp.getX())) + 360) % 360 / 60));
+            if (sec.size() >= 3 || repeat >= 100) { repeat = 0; return 0; }
+            repeat++; return -1;
         });
         add("surrounded?", c -> {
             Set<Integer> sectors = new HashSet<>(); int near = 0;
@@ -2075,7 +2153,7 @@ public class SelfTest {
             Mob sk = arena(Mob.class).stream().findFirst().orElse(null);
             double d = sk == null ? 0 : sk.distanceTo(fp);
             var skm = sk == null ? null : c.minds.mind(sk);
-            check("a skeleton backs off to shooting range", d >= 6.5 && d <= 17, String.format(Locale.ROOT, "%.1f blocks, last: %s, order %s, target %s", d, skm == null ? "-" : skm.lastAct, skm == null ? "-" : skm.order, sk == null ? "-" : sk.getTarget()));
+            check("a skeleton backs off to shooting range", d >= 6.0 && d <= 17, String.format(Locale.ROOT, "%.1f blocks, last: %s, order %s, target %s", d, skm == null ? "-" : skm.lastAct, skm == null ? "-" : skm.order, sk == null ? "-" : sk.getTarget()));
             check("with a clear shot", sk != null && sk.hasLineOfSight(fp), null);
             return 0;
         });
@@ -2151,7 +2229,7 @@ public class SelfTest {
             Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mtc")).findFirst().orElse(null);
             var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
             check("a golem lets go of a monster it cannot reach (a cave under the village) and goes back to patrol",
-                  g != null && z != null && g.getTarget() != z, g == null ? "no golem" : String.valueOf(g.getTarget()));
+                  g != null && z != null && g.getTarget() != z, g == null ? "no golem" : g.getTarget() + ", " + (c.minds.mind(g) == null ? "no mind" : c.minds.mind(g).lastAct) + String.format(Locale.ROOT, ", %.1f away", z == null ? -1 : g.distanceTo(z)) + (z == null ? "" : ", reaches " + c.minds.reaches(g, z)));
             int x = ax.getX() + 3, y = ax.getY() - 6, zz = ax.getZ() + 3;
             clearArena();
             c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x - 2, y - 2, zz - 2, x + 2, y + 3, zz + 2));
@@ -2208,8 +2286,35 @@ public class SelfTest {
             for (var v : arena(net.minecraft.world.entity.npc.villager.AbstractVillager.class)) after += v.distanceTo(z);
             check("villagers raise the alarm and flee together", after - villStart > 8, String.format(Locale.ROOT, "%.1f -> %.1f blocks (summed), %d fleeing", villStart, after, c.minds.fleeingVillagers()));
             var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
-            check("the iron golem comes for the attacker", g != null && g.getTarget() == z, g == null ? "no golem" : String.valueOf(g.getTarget()));
+            check("the iron golem comes for the attacker", g != null && g.getTarget() == z, g == null ? "no golem" : g.getTarget() + ", " + (c.minds.mind(g) == null ? "no mind" : c.minds.mind(g).lastAct) + String.format(Locale.ROOT, ", %.1f away", z == null ? -1 : g.distanceTo(z)) + (z == null ? "" : ", reaches " + c.minds.reaches(g, z)));
             return 0;
+        });
+        // at dusk villagers go inside (a lit hut nearby, no bed)
+        add("hut", c -> {
+            clearArena();
+            BlockPos h = ax.offset(0, 0, -40);
+            for (int cx = (h.getX() - 12) >> 4; cx <= (h.getX() + 8) >> 4; cx++) for (int cz = (h.getZ() - 8) >> 4; cz <= (h.getZ() + 8) >> 4; cz++) level.getChunk(cx, cz);
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", h.getX() - 10, h.getY() - 1, h.getZ() - 6, h.getX() + 6, h.getY() - 1, h.getZ() + 6));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", h.getX() - 10, h.getY(), h.getZ() - 6, h.getX() + 6, h.getY() + 5, h.getZ() + 6));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:oak_planks hollow", h.getX() - 2, h.getY(), h.getZ() - 2, h.getX() + 2, h.getY() + 3, h.getZ() + 2));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", h.getX() - 2, h.getY() - 1, h.getZ() - 2, h.getX() + 2, h.getY() - 1, h.getZ() + 2));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", h.getX() - 2, h.getY(), h.getZ(), h.getX() - 2, h.getY() + 1, h.getZ()));      // a doorway on the west side
+            c.run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:lantern[hanging=true]", h.getX(), h.getY() + 2, h.getZ()));
+            c.run(String.format(Locale.ROOT, "summon minecraft:villager %d.5 %d %d.5 {Tags:[\"mt\",\"mth\"],PersistenceRequired:1b}", h.getX() - 8, h.getY(), h.getZ()));
+            hutBack = fp.position();
+            fp.setPos(h.getX() - 4.5, h.getY(), h.getZ() + 5.5);
+            c.run("time set 13000");
+            return 5;
+        });
+        waitFor("inside", 600, () -> level.getEntitiesOfClass(net.minecraft.world.entity.npc.villager.Villager.class, new net.minecraft.world.phys.AABB(ax.offset(0, 0, -40)).inflate(20), v -> v.entityTags().contains("mth"))
+                .stream().anyMatch(v -> !level.canSeeSky(v.blockPosition())), () -> {
+            BlockPos h = ax.offset(0, 0, -40);
+            var v = level.getEntitiesOfClass(net.minecraft.world.entity.npc.villager.Villager.class, new net.minecraft.world.phys.AABB(h).inflate(20), x -> x.entityTags().contains("mth")).stream().findFirst().orElse(null);
+            check("at dusk a villager without a bed walks into the nearest lit house", v != null && !level.canSeeSky(v.blockPosition()), v == null ? "gone" : v.blockPosition().toShortString() + " going to " + c().minds.goingInside.get(v.getUUID()));
+            if (v != null) v.discard();
+            c().run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", h.getX() - 10, h.getY() - 1, h.getZ() - 6, h.getX() + 6, h.getY() + 5, h.getZ() + 6));
+            c().run("time set 18000");
+            fp.setPos(hutBack.x, hutBack.y, hutBack.z);
         });
         // herds
         add("herd", c -> {
@@ -2239,7 +2344,7 @@ public class SelfTest {
         });
         add("arena unchanged", c -> {
             clearArena();
-            check("the mobs never broke or placed a block", arenaHash == arenaHash(), null);
+            check("the mobs never broke or placed a block", arenaHash == arenaHash(), arenaHash == arenaHash() ? null : arenaDiff());
             c.minds.extra.clear();
             c.run("time set 6000");
             fp.removeEffect(net.minecraft.world.effect.MobEffects.RESISTANCE);

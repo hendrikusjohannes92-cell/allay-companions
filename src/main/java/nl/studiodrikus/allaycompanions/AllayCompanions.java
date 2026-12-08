@@ -35,7 +35,7 @@ public class AllayCompanions implements ModInitializer {
         // the Verdon gorges are part of world generation: register them before any world loads
         GorgeStructure.register();
         VerdonFeatures.register();
-        try { GorgeStructure.ENABLED = Config.load(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("allay_companions.json")).generateGorges; }
+        try { Config c0 = Config.load(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("allay_companions.json")); GorgeStructure.ENABLED = c0.generateGorges; GorgeVillage.ENABLED = c0.gorgeVillages; }
         catch (Exception e) { LOG.warn("Allay Companions: could not read the config early", e); }
         // vulture models: Polymer sends them to players automatically (no client mod or pack to install)
         if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("polymer-resource-pack")) {
@@ -154,7 +154,7 @@ public class AllayCompanions implements ModInitializer {
                                 if (v == null) { src.sendSuccess(() -> Component.literal("No canyon massifs in this dimension (or generateGorges is off)."), false); return 0; }
                                 Verdon.Massif best = null; double bd = 1e18;
                                 for (int a = -2; a <= 2; a++) for (int b = -2; b <= 2; b++) {
-                                    Verdon.Massif m = v.cell(Math.floorDiv(at.getX(), Verdon.CELL) + a, Math.floorDiv(at.getZ(), Verdon.CELL) + b);
+                                    Verdon.Massif m = v.cell(Math.floorDiv(at.getX(), v.cellSize()) + a, Math.floorDiv(at.getZ(), v.cellSize()) + b);
                                     if (m == Verdon.NONE) continue;
                                     double d = Math.hypot(m.sx - at.getX(), m.sz - at.getZ());
                                     if (d < bd) { bd = d; best = m; }
@@ -165,8 +165,10 @@ public class AllayCompanions implements ModInitializer {
                                 String r = String.format(java.util.Locale.ROOT, "Verdon massif at %d %d (radius %d, +%d), gorge from %d %d to %d %d, quest site %d %d, %d peaks; Wizard's lair %s",
                                         (int) fb.cx, (int) fb.cz, (int) fb.R, (int) fb.H, (int) fb.ex0, (int) fb.ez0, (int) fb.ex1, (int) fb.ez1, (int) fb.sx, (int) fb.sz, fb.peaks.length,
                                         pc == null ? "none" : pc.lx + " " + pc.ly + " " + pc.lz);
-                                AllayCompanions.LOG.info(r);
-                                src.sendSuccess(() -> Component.literal(r), false);
+                                GorgeVillage.Plan vp = GorgeVillage.ENABLED ? GorgeVillage.plan(v, fb, lv) : null;
+                                String r2 = r + (vp != null && vp.first != null ? "; gorge village at " + vp.first.getX() + " " + vp.first.getY() + " " + vp.first.getZ() + " (middle " + vp.mid.getX() + " " + vp.mid.getZ() + ", axis " + String.format(java.util.Locale.ROOT, "%.3f %.3f", vp.tx, vp.tz) + ", " + vp.wood + ")" : "; no gorge village (" + GorgeVillage.why + ")");
+                                AllayCompanions.LOG.info(r2);
+                                src.sendSuccess(() -> Component.literal(r2), false);
                                 return 1;
                             }))
                             .then(Commands.literal("status").executes(ctx -> {

@@ -38,7 +38,7 @@ record VerdonFlora() implements Feature {
 
     /** How much this spot belongs to the massif: 0 outside, 1 on the plateau. */
     static double lift(Verdon v, int x, int z) {
-        int ix = Math.floorDiv(x, Verdon.CELL), iz = Math.floorDiv(z, Verdon.CELL);
+        int ix = Math.floorDiv(x, v.cellSize()), iz = Math.floorDiv(z, v.cellSize());
         double f = 0;
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
             Verdon.Massif m = v.cell(ix + a, iz + b);
@@ -56,6 +56,13 @@ record VerdonFlora() implements Feature {
                 || s.is(Blocks.DEEPSLATE) || s.getBlock().getDescriptionId().contains("terracotta") || s.is(Blocks.SANDSTONE);
     }
     static BlockState leaves(Block b) { return b.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true); }
+    /** Inside a canyon of the new style: its walls are already dressed by VerdonGorge. */
+    static boolean inNewCanyon(Verdon v, int x, int z, int y) {
+        Object[] g = v.gorgeNear(x, z);
+        if (g == null) return false;
+        Verdon.Massif m = (Verdon.Massif) g[0];
+        return m.style >= 2 && ((double[]) g[1])[0] < v.halfAt(m, (double[]) g[1], x, z, y) + 8;
+    }
 
     @Override public boolean place(WorldGenLevel lv, ChunkGenerator gen, RandomSource r, BlockPos origin) {
         Verdon v = VerdonFeatures.verdon(lv);
@@ -75,7 +82,7 @@ record VerdonFlora() implements Feature {
             int x = x0 + a, z = z0 + b;
             double g = 0;
             Object[] gn = v.gorgeNear(x, z);
-            if (gn != null) { double[] q = (double[]) gn[1]; g = 1 - sstep(10, 60, q[0] - v.half((Verdon.Massif) gn[0], (int) q[1], h[a + 1][b + 1])); }
+            if (gn != null) { double[] q = (double[]) gn[1]; g = 1 - sstep(10, 60, q[0] - v.halfAt((Verdon.Massif) gn[0], q, x, z, h[a + 1][b + 1])); }
             double pf = v.peakFactor(x, z);
             double d = Math.max(sstep(0.08, 0.45, l), g) * (1 - sstep(0.32, 0.5, pf + 0.08 * VerdonFeatures.n2(v, x, z, 11)));
             w[a][b] = d * (0.8 + 0.4 * VerdonFeatures.n2(v, x, z, 23));                 // groves and clearings
@@ -115,7 +122,7 @@ record VerdonFlora() implements Feature {
                     plant = fl[Math.floorMod((int) (hn * 1000) + (x >> 3) * 7 + (z >> 3) * 13, fl.length)].defaultBlockState();
                 }
                 if (plant != null && plant.canSurvive(lv, up)) lv.setBlock(up, plant, 2);
-            } else if (slope >= 3 && rock(s) && (d > 0.2 || pfc >= 0.15)) {
+            } else if (slope >= 3 && rock(s) && (d > 0.2 || pfc >= 0.15) && !inNewCanyon(v, x, z, y)) {
                 // the walls: limestone as in the original gorge (stone with pale calcite and diorite bands, some andesite),
                 // over the whole face that shows, not the badlands' coloured clay
                 int low = y;

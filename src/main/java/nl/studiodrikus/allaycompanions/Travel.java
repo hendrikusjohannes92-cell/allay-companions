@@ -393,6 +393,17 @@ final class Travel {
         } catch (Exception e) { AllayCompanions.LOG.warn("Could not save portals.json", e); }
     }
 
+    /** Portals in a square around a point at any height, nearest first (horizontally, then in height). */
+    static List<BlockPos> portalsColumn(ServerLevel lv, BlockPos around, int radius) {
+        List<BlockPos> out = new ArrayList<>();
+        lv.getPoiManager().getInSquare(h -> h.is(PoiTypes.NETHER_PORTAL), around, radius, PoiManager.Occupancy.ANY)
+                .map(r -> r.getPos())
+                .sorted(Comparator.comparingDouble((BlockPos q) -> { double dx = q.getX() - around.getX(), dz = q.getZ() - around.getZ(); return dx * dx + dz * dz; })
+                        .thenComparingInt(q -> Math.abs(q.getY() - around.getY())))
+                .forEach(q -> { if (out.stream().noneMatch(o -> o.distManhattan(q) <= 4)) out.add(q.immutable()); });
+        return out.size() > 8 ? out.subList(0, 8) : out;
+    }
+
     /** Portals around a point (one per portal), using the game's own portal index (loads it from disk if needed). */
     static List<BlockPos> portals(ServerLevel lv, BlockPos around, int radius) {
         List<BlockPos> out = new ArrayList<>();
@@ -412,7 +423,8 @@ final class Travel {
         }
         boolean toNether = o.dimension() == Level.NETHER;
         BlockPos t = toNether ? new BlockPos(portal.getX() / 8, portal.getY(), portal.getZ() / 8) : new BlockPos(portal.getX() * 8, portal.getY(), portal.getZ() * 8);
-        List<BlockPos> near = portals(o, t, toNether ? 16 : 128);
+        // like the game: search a square around that spot at every height (a portal high on a mountain still links to one at y 70)
+        List<BlockPos> near = portalsColumn(o, t, toNether ? 16 : 128);
         return near.isEmpty() ? null : near.get(0);
     }
 
@@ -464,7 +476,11 @@ final class Travel {
         Route out; int phase, t0, leave; Vec3 start;
         Map<net.minecraft.world.item.Item, Integer> bring = new LinkedHashMap<>();
         String report = "";
+        // hauling between two places
+        ServerLevel fromL, toL; BlockPos fromP, toP, exact; String fromName, toName, label;
+        net.minecraft.world.item.Item item; int leg, moved, trips; boolean srcEmpty;
     }
+    static final int HAUL_TRIPS = 12;
     final Map<UUID, Errand> errands = new HashMap<>();
     final Map<UUID, Object[]> pending = new HashMap<>();
 
@@ -537,7 +553,8 @@ final class Travel {
             }
             case 1 -> {                                   // travelling there (out of sight, at flying speed along the route)
                 if (tick - e.leave < e.out.cost() / speed() * 20) return;
-                arrive(p, e);
+                if (e.kind.equals("haul")) { if (haulStep(p, e)) return; }
+                else arrive(p, e);
                 Route back = plan(e.roomL, Vec3.atCenterOf(e.room), (ServerLevel) p.level(), p.position());
                 if (back == null) back = new Route(e.out.cost(), e.out.cost(), e.out.legs(), e.out.viaNether());
                 e.out = back; e.leave = tick; e.phase = 2;
@@ -630,6 +647,150 @@ final class Travel {
         for (String w : s.split(" ")) if (!w.isEmpty()) b.append(b.length() > 0 ? " " : "").append(Character.toUpperCase(w.charAt(0))).append(w.substring(1));
         return b.toString();
     }
+
+
+    // ---------------------------------------------------------------- hauling: from one place's chests to another's, trip after trip
+    static String itemName(net.minecraft.world.item.Item it) { return it == null ? "things" : new ItemStack(it).getHoverName().getString().toLowerCase(Locale.ROOT); }
+
+    void startHaul(ServerPlayer p, String what, Object[] from, Object[] to, BlockPos exact, String label) {
+        Allay a = c.byId(c.pd(p));
+        if (a == null || a.level() != p.level()) { c.say(p, "I need to be with you first!"); return; }
+        if (errands.containsKey(p.getUUID())) { c.say(p, "I'm already on my way for you!"); return; }
+        Errand e = new Errand();
+        e.kind = "haul"; e.what = what; e.label = label;
+        e.fromL = (ServerLevel) from[0]; e.fromP = (BlockPos) from[1]; e.fromName = (String) from[2];
+        if (to != null) { e.toL = (ServerLevel) to[0]; e.toP = (BlockPos) to[1]; e.toName = (String) to[2]; }
+        else { e.toL = (ServerLevel) p.level(); e.toP = exact; e.toName = "chest here"; }
+        e.exact = exact;
+        if (e.toP == null) { c.say(p, "Which chest? Stand next to it, or tell me the place."); return; }
+        e.out = plan((ServerLevel) p.level(), a.position(), e.fromL, Vec3.atCenterOf(e.fromP));
+        if (e.out == null) { c.say(p, "I can't find a way to the " + e.fromName + " from here."); return; }
+        Route between = plan(e.fromL, Vec3.atCenterOf(e.fromP), e.toL, Vec3.atCenterOf(e.toP));
+        if (between == null) { c.say(p, "I can't find a way from the " + e.fromName + " to the " + e.toName + "."); return; }
+        if (c.cfg.errandMaxDistance > 0 && Math.max(e.out.cost(), between.cost()) > c.cfg.errandMaxDistance) {
+            c.say(p, "That's too far for me: " + (int) Math.max(e.out.cost(), between.cost()) + " blocks, and my limit is " + c.cfg.errandMaxDistance + "."); return;
+        }
+        e.roomL = e.fromL; e.room = e.fromP; e.roomName = e.fromName; e.leg = 0;
+        e.start = a.position(); e.t0 = tick; e.phase = 0;
+        errands.put(p.getUUID(), e);
+        c.say(p, "On it! I'll carry " + what + " from the " + e.fromName + " to the " + (to != null ? (label != null ? label + " chest in the " : "") + e.toName : "chest here")
+                + ", trip after trip, until it's all there" + (between.viaNether() ? " (through the Nether, " + (int) between.cost() + " blocks a trip)" : " (" + (int) between.cost() + " blocks a trip)") + ".");
+    }
+
+    static void load(ServerLevel lv, BlockPos at, int r) {
+        for (int cx = (at.getX() - r) >> 4; cx <= (at.getX() + r) >> 4; cx++) for (int cz = (at.getZ() - r) >> 4; cz <= (at.getZ() + r) >> 4; cz++) lv.getChunk(cx, cz);
+    }
+    static boolean storage(ServerLevel lv, BlockPos q) {
+        BlockState bs = lv.getBlockState(q);
+        return bs.getBlock() instanceof net.minecraft.world.level.block.ChestBlock || bs.is(Blocks.BARREL);
+    }
+    /** All containers at the source (chests, barrels and the hoppers of a farm), the nearest first. */
+    static List<BlockPos> sources(ServerLevel lv, BlockPos at) {
+        List<BlockPos> out = new ArrayList<>();
+        for (BlockPos q : BlockPos.betweenClosed(at.offset(-Companions.ROOM_R, -4, -Companions.ROOM_R), at.offset(Companions.ROOM_R, 5, Companions.ROOM_R)))
+            if (lv.getBlockEntity(q) instanceof net.minecraft.world.Container && !(lv.getBlockEntity(q) instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity)
+                    && !(lv.getBlockEntity(q) instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity)) out.add(q.immutable());
+        out.sort(Comparator.comparingDouble(q -> q.distSqr(at)));
+        return out;
+    }
+    /** Where it goes at the destination: the chest the player pointed at, a chest whose sign fits, one that already holds it, the nearest one with room. */
+    BlockPos haulTarget(Errand e, ItemStack st) {
+        ServerLevel lv = e.toL;
+        if (e.exact != null) {
+            if (Companions.hasRoom(lv, e.exact, st)) return e.exact;
+            BlockState bs = lv.getBlockState(e.exact);
+            if (bs.getBlock() instanceof net.minecraft.world.level.block.ChestBlock && bs.getValue(net.minecraft.world.level.block.ChestBlock.TYPE) != net.minecraft.world.level.block.state.properties.ChestType.SINGLE) {
+                BlockPos o = e.exact.relative(net.minecraft.world.level.block.ChestBlock.getConnectedDirection(bs));
+                if (Companions.hasRoom(lv, o, st)) return o;
+            }
+            return null;
+        }
+        List<Companions.Labeled> room = Companions.chestRoom(lv, e.toP);
+        BlockPos sp = Companions.specific(lv, room, st);
+        if (sp != null && sp.distSqr(e.toP) < 24 * 24) return sp;
+        BlockPos best = null; double bd = 1e9;
+        for (BlockPos q : BlockPos.betweenClosed(e.toP.offset(-10, -4, -10), e.toP.offset(10, 4, 10))) {
+            if (!storage(lv, q) || !(lv.getBlockEntity(q) instanceof net.minecraft.world.Container ch) || !Companions.hasRoom(lv, q, st)) continue;
+            boolean has = false;
+            for (int i = 0; i < ch.getContainerSize() && !has; i++) has = ch.getItem(i).is(st.getItem());
+            if (has && q.distSqr(e.toP) < bd) { bd = q.distSqr(e.toP); best = q.immutable(); }
+        }
+        if (best != null) return best;
+        for (BlockPos q : BlockPos.betweenClosed(e.toP.offset(-6, -3, -6), e.toP.offset(6, 3, 6)))
+            if (storage(lv, q) && Companions.hasRoom(lv, q, st) && q.distSqr(e.toP) < bd) { bd = q.distSqr(e.toP); best = q.immutable(); }
+        return best;
+    }
+
+    /** Arrived at one end of a haul. True: off on the next leg. False: done, coming back to the player (e.report says why). */
+    boolean haulStep(ServerPlayer p, Errand e) {
+        SimpleContainer bag = c.bag(p);
+        if (e.leg == 0) {                                          // at the source: fill the bag with it
+            load(e.fromL, e.fromP, Companions.ROOM_R);
+            List<BlockPos> src = sources(e.fromL, e.fromP);
+            if (e.item == null) {
+                double ps = 44;
+                for (BlockPos q : src) if (e.fromL.getBlockEntity(q) instanceof net.minecraft.world.Container ch)
+                    for (int i = 0; i < ch.getContainerSize(); i++) {
+                        ItemStack st = ch.getItem(i);
+                        if (st.isEmpty()) continue;
+                        double sc = Companions.signScore(e.what, st);
+                        if (sc > ps) { ps = sc; e.item = st.getItem(); }
+                    }
+                if (e.item == null) { e.report = "I looked in every chest at the " + e.fromName + ", but there's no " + e.what + "."; c.saveData(); return false; }
+            }
+            int took = 0; boolean full = false;
+            for (BlockPos q : src) {
+                if (full || !(e.fromL.getBlockEntity(q) instanceof net.minecraft.world.Container ch)) continue;
+                for (int i = 0; i < ch.getContainerSize() && !full; i++) {
+                    ItemStack st = ch.getItem(i);
+                    if (!st.is(e.item)) continue;
+                    int before = st.getCount();
+                    ItemStack rest = bag.addItem(st.copy());
+                    ch.setItem(i, rest); took += before - rest.getCount();
+                    if (!rest.isEmpty()) full = true;
+                }
+                ch.setChanged();
+            }
+            e.srcEmpty = !full;
+            if (took == 0) {
+                e.report = e.moved > 0 ? "The " + e.fromName + " is empty now: I brought " + e.moved + " " + itemName(e.item) + " to the " + e.toName + " in " + e.trips + " trip" + (e.trips == 1 ? "" : "s") + "."
+                        : bagFull(bag) ? "My bag is too full to carry anything. Empty it first (\"put your things in the chest room\")." : "There's no " + itemName(e.item) + " left at the " + e.fromName + ".";
+                c.saveData(); return false;
+            }
+            Route r = plan(e.fromL, Vec3.atCenterOf(e.fromP), e.toL, Vec3.atCenterOf(e.toP));
+            if (r == null) { e.report = "I got " + took + " " + itemName(e.item) + " but can't find a way to the " + e.toName + "."; c.saveData(); return false; }
+            e.out = r; e.leave = tick; e.leg = 1; e.roomL = e.toL; e.room = e.toP; e.roomName = e.toName;
+            c.saveData(); return true;
+        }
+        // at the destination: put it in
+        load(e.toL, e.toP, 12);
+        int put = 0; boolean noRoom = false;
+        for (int i = 0; i < bag.getContainerSize(); i++) {
+            ItemStack st = bag.getItem(i);
+            if (!st.is(e.item)) continue;
+            while (!st.isEmpty()) {
+                BlockPos t = haulTarget(e, st);
+                if (t == null || !(e.toL.getBlockEntity(t) instanceof net.minecraft.world.Container ch)) { noRoom = true; break; }
+                int before = st.getCount();
+                st = Companions.insert(ch, st); ch.setChanged();
+                put += before - st.getCount();
+                if (before == st.getCount()) { noRoom = true; break; }
+            }
+            bag.setItem(i, st);
+            if (noRoom) break;
+        }
+        e.moved += put; e.trips++;
+        String nm = itemName(e.item);
+        if (noRoom) { e.report = "The chest" + (e.exact == null ? "s" : "") + " at the " + e.toName + " are full! I brought " + e.moved + " " + nm + " in " + e.trips + " trip" + (e.trips == 1 ? "" : "s") + "; the rest is in my bag."; c.saveData(); return false; }
+        if (e.srcEmpty) { e.report = "Done! I brought all " + e.moved + " " + nm + " from the " + e.fromName + " to the " + e.toName + " in " + e.trips + " trip" + (e.trips == 1 ? "" : "s") + "."; c.saveData(); return false; }
+        if (e.trips >= HAUL_TRIPS) { e.report = "That's " + e.trips + " trips and " + e.moved + " " + nm + " in the " + e.toName + ". There's more at the " + e.fromName + ": ask me again for another round!"; c.saveData(); return false; }
+        c.note(p, "Trip " + e.trips + ": " + e.moved + " " + nm + " in the " + e.toName + " so far. Going back for more!");
+        Route r = plan(e.toL, Vec3.atCenterOf(e.toP), e.fromL, Vec3.atCenterOf(e.fromP));
+        if (r == null) { e.report = "I brought " + e.moved + " " + nm + ", but can't find the way back to the " + e.fromName + "."; c.saveData(); return false; }
+        e.out = r; e.leave = tick; e.leg = 0; e.roomL = e.fromL; e.room = e.fromP; e.roomName = e.fromName;
+        c.saveData(); return true;
+    }
+    static boolean bagFull(SimpleContainer b) { for (int i = 0; i < b.getContainerSize(); i++) if (b.getItem(i).isEmpty()) return false; return true; }
 
     /** Back near the player: it appears a bit away along the route and flies in. */
     void comeBack(ServerPlayer p, Errand e) {
