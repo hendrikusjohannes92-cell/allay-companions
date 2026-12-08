@@ -16,7 +16,7 @@ Download: [Modrinth](https://modrinth.com/mod/allay-companions) · [CurseForge](
 
 **The canyons.** New worlds grow deep, green canyons through tall white massifs: layered limestone walls with ivy and moss, ledges full of bushes, and a turquoise river at the bottom that always stays at sea level. They generate with the world, so they are simply there to be found.
 
-**The gorge villages.** Most canyons hide a small village: wooden cliff houses on natural rock balconies, joined by sagging rope bridges high above the water, each with a door, a bed and its own villager. You can walk from house to house without a single jump. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
+**The gorge villages.** Most canyons hide a small village: wooden cliff houses on rough rock ledges, each with a veranda, a door, a bed and its own villager, joined by sagging rope bridges high above the water. You can walk from house to house without a single jump. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
 
 **The spirits.** Somewhere in those walls, spirit allays hide, glittering softly. Find one and it asks the same thing every time: *free us from the Wizard.*
 
