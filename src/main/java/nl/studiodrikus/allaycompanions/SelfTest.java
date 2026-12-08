@@ -46,6 +46,19 @@ public class SelfTest {
         return level.getEntitiesOfClass(cls, new net.minecraft.world.phys.AABB(ax).inflate(30), e -> e.isAlive() && e.entityTags().contains("mt"));
     }
     void clearArena() { for (Entity e : arena(Entity.class)) e.discard(); }
+    /** monsters the world spawned by itself in the dark arena: they are not part of a test and only confuse it */
+    void clearWild() { for (Mob m : level.getEntitiesOfClass(Mob.class, new net.minecraft.world.phys.AABB(ax).inflate(34), m -> m instanceof net.minecraft.world.entity.monster.Enemy && !m.entityTags().contains("mt"))) m.discard(); }
+    private final java.util.Set<String> raidSeen = new java.util.LinkedHashSet<>(); private Vec3 leashHome; private com.sun.net.httpserver.HttpServer mockAi; private volatile String mockAuth; private String cfgBackup;
+    private String colourWas; private Verdon.Massif gorgeM; private GorgeVillage.Plan vplan; private final List<int[]> vGen = new ArrayList<>();
+    private final List<String> jumpsSeen = new ArrayList<>();
+    /** the height you stand at in this block column: the top of what you stand on */
+    double floorAt(BlockPos q) {
+        var here = level.getBlockState(q).getCollisionShape(level, q);
+        if (!here.isEmpty()) return q.getY() + here.max(net.minecraft.core.Direction.Axis.Y);
+        var below = level.getBlockState(q.below()).getCollisionShape(level, q.below());
+        return below.isEmpty() ? q.getY() - 1 : q.getY() - 1 + below.max(net.minecraft.core.Direction.Axis.Y);
+    }
+    void cmd(String line) { server.getCommands().performPrefixedCommand(fp.createCommandSourceStack(), line); }
     /** What changed in the arena since the snapshot (for the report when a mob did touch a block). */
     String arenaDiff() {
         List<String> d = new ArrayList<>();
@@ -611,6 +624,84 @@ public class SelfTest {
         waitFor("ai down", 300, () -> !said.isEmpty(), () ->
                 check("AI unreachable: falls back to rules, still answers", !said.isEmpty(), String.join(" | ", said)));
 
+        // ---------- the player commands from the description, through the real command dispatcher
+        add("commands", c -> {
+            cmd("companion stay");
+            check("/companion stay: it waits", "stay".equals(c.pd(fp).mode), c.pd(fp).mode);
+            cmd("companion follow");
+            check("/companion follow: it follows again", "follow".equals(c.pd(fp).mode), c.pd(fp).mode);
+            String colWas = c.pd(fp).color;
+            cmd("companion color gold");
+            check("/companion color gold", "gold".equals(c.pd(fp).color), c.pd(fp).color);
+            c.pd(fp).color = colWas; c.applyColor(fp);
+            said.clear(); cmd("companion places");
+            check("/companion places answers", !said.isEmpty(), null);
+            int bagOk;   // a test player cannot hold an open screen, so this checks the command runs; the bag itself is tested in A
+            try { bagOk = server.getCommands().getDispatcher().execute("companion bag", fp.createCommandSourceStack()); } catch (Exception e) { bagOk = -1; }
+            check("/companion bag runs", bagOk == 1, String.valueOf(bagOk));
+            String nameWas = c.pd(fp).name;
+            cmd("companion name Nova");
+            check("/companion name Nova", "Nova".equals(c.pd(fp).name), c.pd(fp).name);
+            c.rename(fp, nameWas);
+            return 0;
+        });
+        // any OpenAI-compatible service: a stand-in server on this machine answers like one would
+        add("openai", c -> {
+            try {
+                mockAuth = null;
+                mockAi = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                mockAi.createContext("/v1/chat/completions", ex -> {
+                    mockAuth = ex.getRequestHeaders().getFirst("Authorization");
+                    String req = new String(ex.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    String content = req.contains("\"response_format\"") ? "{\\\"say\\\":\\\"Gold it is!\\\",\\\"actions\\\":[{\\\"type\\\":\\\"color\\\",\\\"color\\\":\\\"gold\\\"}]}" : "{}";
+                    byte[] out = ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + content + "\"}}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.getResponseHeaders().add("Content-Type", "application/json");
+                    ex.sendResponseHeaders(200, out.length); ex.getResponseBody().write(out); ex.close();
+                });
+                mockAi.start();
+            } catch (Exception e) { check("OpenAI-compatible stand-in starts", false, e.toString()); return 0; }
+            cfgBackup = c.cfg.llmProvider + "\n" + c.cfg.llmUrl + "\n" + c.cfg.llmApiKey + "\n" + c.cfg.llmModel;
+            c.cfg.llmProvider = "openai"; c.cfg.llmUrl = "http://127.0.0.1:" + mockAi.getAddress().getPort() + "/v1/chat/completions";
+            c.cfg.llmApiKey = "sk-selftest"; c.cfg.llmModel = "test-model";
+            colourWas = c.pd(fp).color; c.pd(fp).color = null; said.clear();
+            c.onChat(fp, "Pip, turn yourself gold please");
+            return 0;
+        });
+        waitFor("openai answer", 200, () -> !said.isEmpty(), () -> {
+            check("an OpenAI-compatible service: it answers through it", said.stream().anyMatch(t -> t.contains("Gold it is")), String.join(" | ", said));
+            check("and acts on it (gold)", "gold".equals(c().pd(fp).color), c().pd(fp).color);
+            check("the API key goes along as a Bearer token", "Bearer sk-selftest".equals(mockAuth), mockAuth);
+            String[] b = cfgBackup.split("\n", -1);
+            c().cfg.llmProvider = b[0]; c().cfg.llmUrl = b[1]; c().cfg.llmApiKey = b[2]; c().cfg.llmModel = b[3];
+            c().pd(fp).color = colourWas; c().applyColor(fp);
+            if (mockAi != null) mockAi.stop(0);
+        });
+        // the config switches from the description, through /allaycompanions reload (the file is put back after)
+        add("config reload", c -> {
+            java.nio.file.Path f = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("allay_companions.json");
+            String before;
+            try { before = Files.exists(f) ? Files.readString(f) : null; } catch (Exception e) { before = null; }
+            boolean q = c.cfg.questRequired, gg = GorgeStructure.ENABLED, gv = GorgeVillage.ENABLED, me = c.cfg.mindsEnabled;
+            try {
+                Config off = Config.load(f);
+                off.generateGorges = false; off.gorgeVillages = false; off.mindsEnabled = false; off.questRequired = false;
+                off.save(f);
+                server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "allaycompanions reload");
+                check("reload: generateGorges off stops new canyons", !GorgeStructure.ENABLED, null);
+                check("reload: gorgeVillages off stops new gorge villages", !GorgeVillage.ENABLED, null);
+                check("reload: questRequired off", !c.cfg.questRequired, null);
+                check("reload: mindsEnabled off", !c.cfg.mindsEnabled, null);
+            } catch (Exception e) {
+                check("config reload works", false, e.toString());
+            } finally {
+                try { if (before != null) Files.writeString(f, before); } catch (Exception ignored) { }
+                c.reloadConfig();
+                c.cfg.questRequired = q; GorgeStructure.ENABLED = gg; GorgeVillage.ENABLED = gv; c.cfg.mindsEnabled = me;
+                c.cfg.devTools = true;
+            }
+            return 0;
+        });
+
         // ---------- D: names, colours, places, fetch, unknown things
         sec("D details");
         add("name tag", c -> {
@@ -716,7 +807,8 @@ public class SelfTest {
             c.setMode(fp, "stay");
             c.companion(fp).ifPresent(a -> a.teleportTo(fp.getX() + 30, fp.getY() + 2, fp.getZ()));
             c.tickPlayer(fp, true);
-            check("stay: does not follow", c.companion(fp).map(a -> a.distanceTo(fp) > 20).orElse(false), null);
+            check("stay: does not follow", c.companion(fp).map(a -> a.distanceTo(fp) > 20).orElse(false),
+                  c.companion(fp).map(a -> String.format(Locale.ROOT, "%.1f away, mode %s, %s", a.distanceTo(fp), c.pd(fp).mode, a.blockPosition().toShortString())).orElse("no companion, mode " + c.pd(fp).mode));
             c.setMode(fp, "follow");
             c.tickPlayer(fp, true);
             check("follow: comes back when far away", c.companion(fp).map(a -> a.distanceTo(fp) < 6).orElse(false), null);
@@ -1896,7 +1988,7 @@ public class SelfTest {
                 if (q != Verdon.NONE && c.quest.siteAt(new BlockPos((int) q.sx, 64, (int) q.sz)) == null) fm = q;
             }
             check("the world plans Verdon massifs with a gorge", fm != null, null);
-            gorgeAt = fm == null ? null : new BlockPos((int) fm.sx, 64, (int) fm.sz);
+            gorgeAt = fm == null ? null : new BlockPos((int) fm.sx, 64, (int) fm.sz); gorgeM = fm;
             if (fm != null) AllayCompanions.LOG.info("[selftest] gorge test at massif {} {}, site {} {}", (int) fm.cx, (int) fm.cz, (int) fm.sx, (int) fm.sz);
             toGen.clear();
             if (gorgeAt != null) {
@@ -2039,6 +2131,36 @@ public class SelfTest {
             Allay n3 = c.byId(c.pd(fp3)); if (n3 != null) n3.discard();
             c.data.remove(U3.toString()); c.quest.extraPlayers.clear();
             c.cfg.questRequired = false;
+            return 0;
+        });
+
+        // the gorge village of that canyon: a villager in every house, and you can walk from house to house over the bridges
+        add("village plan", c -> {
+            Verdon vv = Verdon.of(level.getChunkSource().randomState());
+            vplan = vv == null || gorgeM == null ? null : GorgeVillage.plan(vv, gorgeM, level);
+            vGen.clear();
+            if (vplan == null || vplan.first == null) { log("   (this canyon has no village: " + GorgeVillage.why + ")"); vplan = null; return 0; }
+            c.run(String.format(Locale.ROOT, "forceload add %d %d %d %d", vplan.minX - 8, vplan.minZ - 8, vplan.maxX + 8, vplan.maxZ + 8));
+            for (int cx = (vplan.minX - 24) >> 4; cx <= (vplan.maxX + 24) >> 4; cx++) for (int cz = (vplan.minZ - 24) >> 4; cz <= (vplan.maxZ + 24) >> 4; cz++) vGen.add(new int[]{cx, cz});
+            return 0;
+        });
+        waitFor("village chunks", 4000, () -> {
+            for (int k = 0; k < 6 && !vGen.isEmpty(); k++) { int[] q = vGen.remove(0); level.getChunk(q[0], q[1]); }
+            return vGen.isEmpty();
+        }, () -> {});
+        add("village people", c -> {
+            if (vplan == null) return 0;
+            var box = new net.minecraft.world.phys.AABB(vplan.minX - 4, vplan.first.getY() - 40, vplan.minZ - 4, vplan.maxX + 5, vplan.first.getY() + 60, vplan.maxZ + 5);
+            int n = level.getEntitiesOfClass(net.minecraft.world.entity.npc.villager.Villager.class, box, Entity::isAlive).size();
+            check("gorge village: a villager in every house", n >= vplan.villagers.size() && vplan.villagers.size() == 5, n + " villagers, " + vplan.villagers.size() + " houses");
+            return 20;
+        });
+        add("village walk", c -> {
+            if (vplan == null) return 0;
+            var r = GorgeVillage.walkReport(level, vplan);
+            check("gorge village: you can walk from house to house over the bridges", r[0].isEmpty(), String.join(" | ", r[0]));
+            check("gorge village: and without jumping (the bridges rise in half-block steps)", r[1].isEmpty(), String.join(" | ", r[1]));
+            c.run(String.format(Locale.ROOT, "forceload remove %d %d %d %d", vplan.minX - 8, vplan.minZ - 8, vplan.maxX + 8, vplan.maxZ + 8));
             return 0;
         });
 
@@ -2198,7 +2320,7 @@ public class SelfTest {
         });
         // too many golems in one place: two of them fight it out
         add("golem crowd", c -> {
-            clearArena(); duelCfg = c.cfg.golemDuels; c.cfg.golemDuels = true;
+            clearArena(); clearWild(); duelCfg = c.cfg.golemDuels; c.cfg.golemDuels = true;
             for (int i = 0; i < 6; i++)
                 c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 4.5 + (i % 3) * 2, ax.getY(), ax.getZ() + 4.5 + (i / 3) * 2));
             return 0;
@@ -2266,7 +2388,7 @@ public class SelfTest {
         });
         // villages: alarm, flight, golems
         add("village", c -> {
-            clearArena();
+            clearArena(); clearWild();
             for (int i = 0; i < 3; i++) c.run(String.format(Locale.ROOT, "summon minecraft:villager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() - 4.5 + i * 2, ax.getY(), ax.getZ() + 4.5));
             c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 12.5, ax.getY(), ax.getZ() + 12.5));
             c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %d %.1f {Tags:[\"mt\",\"mtz\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() - 4.5, ax.getY(), ax.getZ() + 8.5));
@@ -2286,7 +2408,7 @@ public class SelfTest {
             for (var v : arena(net.minecraft.world.entity.npc.villager.AbstractVillager.class)) after += v.distanceTo(z);
             check("villagers raise the alarm and flee together", after - villStart > 8, String.format(Locale.ROOT, "%.1f -> %.1f blocks (summed), %d fleeing", villStart, after, c.minds.fleeingVillagers()));
             var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
-            check("the iron golem comes for the attacker", g != null && g.getTarget() == z, g == null ? "no golem" : g.getTarget() + ", " + (c.minds.mind(g) == null ? "no mind" : c.minds.mind(g).lastAct) + String.format(Locale.ROOT, ", %.1f away", z == null ? -1 : g.distanceTo(z)) + (z == null ? "" : ", reaches " + c.minds.reaches(g, z)));
+            check("the iron golem comes for the attacker", g != null && g.getTarget() == z, g == null ? "no golem" : g.getTarget() + ", " + (c.minds.mind(g) == null ? "no mind" : c.minds.mind(g).lastAct) + (z == null ? "" : ", " + c.minds.reachInfo(g, z)));
             return 0;
         });
         // at dusk villagers go inside (a lit hut nearby, no bed)
@@ -2334,6 +2456,175 @@ public class SelfTest {
             double after = 0; for (var cw : cows) after += cw.distanceTo(fp);
             check("the whole herd flees together, not only the cow you hit", after - cowStart > 20, String.format(Locale.ROOT, "%.1f -> %.1f blocks (4 cows)", cowStart, after));
             return 0;
+        });
+        // mindsEnabled off: mobs are plain vanilla again
+        add("minds off", c -> {
+            clearArena(); clearWild();
+            c.cfg.mindsEnabled = false;
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %d %.1f {Tags:[\"mt\",\"mto\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() + 10.5, ax.getY(), ax.getZ() + 10.5));
+            return 30;
+        });
+        add("minds off check", c -> {
+            Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mto")).findFirst().orElse(null);
+            check("mindsEnabled off: a new monster gets no mind", z != null && c.minds.mind(z) == null, z == null ? "no zombie" : "has a mind");
+            c.cfg.mindsEnabled = true;
+            return 30;
+        });
+        add("minds on check", c -> {
+            Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mto")).findFirst().orElse(null);
+            check("and back on: it thinks again", z != null && c.minds.mind(z) != null, null);
+            clearArena();
+            return 0;
+        });
+        // skeletons spread out
+        add("skeleton line", c -> {
+            clearArena(); clearWild();
+            for (int i = 0; i < 3; i++) c.run(String.format(Locale.ROOT, "summon minecraft:skeleton %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5 + (i - 1) * 0.6, ax.getY(), ax.getZ() + 4.5));
+            for (Mob m : arena(Mob.class)) m.setTarget(fp);
+            return 160;
+        });
+        add("skeletons spread?", c -> {
+            var sks = arena(net.minecraft.world.entity.monster.skeleton.AbstractSkeleton.class);
+            double min = 99;
+            for (int i = 0; i < sks.size(); i++) for (int j = i + 1; j < sks.size(); j++) min = Math.min(min, sks.get(i).distanceTo(sks.get(j)));
+            check("several skeletons spread out instead of standing in a heap", sks.size() >= 2 && min >= 2.0, String.format(Locale.ROOT, "%d skeletons, closest pair %.1f", sks.size(), min));
+            check("and each keeps a clear shot", sks.stream().allMatch(sk -> sk.hasLineOfSight(fp)), null);
+            clearArena();
+            return 0;
+        });
+        // scent: a wounded player leaves a trail
+        add("scent", c -> {
+            clearArena(); clearWild();
+            fp.addEffect(new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.INVISIBILITY, 20 * 60, 0, false, false));
+            fp.setHealth(fp.getMaxHealth());
+            fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5);
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,CanPickUpLoot:0b}", ax.getX() + .5, ax.getY(), ax.getZ() - 16.5));
+            return 80;
+        });
+        add("no scent?", c -> {
+            Mob z = arena(Mob.class).stream().findFirst().orElse(null);
+            var zm = z == null ? null : c.minds.mind(z);
+            check("unhurt and unseen, you leave no trail", z != null && zm != null && zm.lastKnown == null && z.getTarget() == null, zm == null ? "no mind" : "last known " + zm.lastKnown + ", target " + z.getTarget());
+            fp.setHealth(fp.getMaxHealth() * 0.3f);
+            return 140;
+        });
+        add("scent?", c -> {
+            Mob z = arena(Mob.class).stream().findFirst().orElse(null);
+            var zm = z == null ? null : c.minds.mind(z);
+            check("wounded, you leave a scent: a monster that can't see you follows the trail", z != null && zm != null && zm.lastKnown != null && z.distanceTo(fp) < 10,
+                  z == null ? "-" : String.format(Locale.ROOT, "%.1f from you, last known %s", z.distanceTo(fp), zm == null ? "-" : zm.lastKnown));
+            fp.removeEffect(net.minecraft.world.effect.MobEffects.INVISIBILITY);
+            fp.setHealth(fp.getMaxHealth());
+            clearArena();
+            return 0;
+        });
+        // golems are fair to players
+        add("golem fair", c -> {
+            clearArena(); clearWild();
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 4.5, ax.getY(), ax.getZ() + 4.5));
+            for (int i = 0; i < 2; i++) c.run(String.format(Locale.ROOT, "summon minecraft:villager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() - 4.5 + i * 2, ax.getY(), ax.getZ() + 4.5));
+            fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5);
+            return 5;
+        });
+        add("golem fair 2", c -> {
+            for (var g : arena(net.minecraft.world.entity.animal.golem.IronGolem.class)) g.setTarget(fp);      // as if vanilla turned on you
+            return 40;
+        });
+        add("golem fair check", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            check("a golem leaves a player alone who did nothing", g != null && g.getTarget() != fp, g == null ? "no golem" : String.valueOf(g.getTarget()));
+            var v = arena(net.minecraft.world.entity.npc.villager.AbstractVillager.class).stream().findFirst().orElse(null);
+            if (v != null) v.hurtServer(level, level.damageSources().playerAttack(fp), 1f);
+            return 40;
+        });
+        add("golem grudge check", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            check("hurt a villager and the golem comes for you", g != null && g.getTarget() == fp, g == null ? "no golem" : String.valueOf(g.getTarget()));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 4.5, ax.getY(), ax.getZ() + 4.5));
+            return 5;
+        });
+        add("golem hit", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            if (g != null) g.hurtServer(level, level.damageSources().playerAttack(fp), 1f);
+            return 30;
+        });
+        add("golem hit check", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            check("hit the golem itself and it hits back", g != null && g.getTarget() == fp, g == null ? "no golem" : String.valueOf(g.getTarget()));
+            clearArena();
+            c.minds.forgive(fp);
+            return 0;
+        });
+        // iron farms: a lava blade (lava at head height on signs, the floor dry)
+        add("lava farm", c -> {
+            clearArena(); clearWild();
+            int x = ax.getX() + 12, y = ax.getY(), z = ax.getZ() - 12;
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", x - 2, y, z - 2, x + 2, y + 3, z + 2));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x - 1, y, z - 1, x + 1, y + 3, z + 1));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:warped_sign", x - 1, y + 1, z - 1, x + 1, y + 1, z + 1));
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:lava", x - 1, y + 2, z - 1, x + 1, y + 2, z + 1));
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %d.5 %d %d.5 {Tags:[\"mt\",\"mtl\"],PersistenceRequired:1b}", x, y, z));
+            return 160;
+        });
+        add("lava farm check", c -> {
+            int x = ax.getX() + 12, y = ax.getY(), z = ax.getZ() - 12;
+            var box = new net.minecraft.world.phys.AABB(x - 2, y - 1, z - 2, x + 3, y + 4, z + 3);
+            boolean alive = !level.getEntitiesOfClass(net.minecraft.world.entity.animal.golem.IronGolem.class, box, Entity::isAlive).isEmpty();
+            int iron = 0;
+            for (var it : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, box.inflate(2), e -> true)) { if (it.getItem().is(Items.IRON_INGOT)) iron += it.getItem().getCount(); it.discard(); }
+            check("iron farms still work: in lava a golem goes down within seconds", !alive, null);
+            check("and drops its iron as usual", iron >= 3, iron + " iron ingots");
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x - 2, y, z - 2, x + 2, y + 3, z + 2));
+            for (var e : level.getEntitiesOfClass(Entity.class, box.inflate(3), e -> e instanceof net.minecraft.world.entity.item.ItemEntity)) e.discard();
+            return 0;
+        });
+        // a golem is not lured away from its village
+        add("leash", c -> {
+            clearArena(); clearWild();
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() - 20.5, ax.getY(), ax.getZ() + .5));
+            leashHome = new Vec3(ax.getX() - 20.5, ax.getY(), ax.getZ() + .5);
+            return 30;
+        });
+        add("leash lure", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            if (g != null) g.teleportTo(ax.getX() + 14.5, ax.getY(), ax.getZ() + .5);
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %d %.1f {Tags:[\"mt\",\"mtlure\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() + 23.5, ax.getY(), ax.getZ() + .5));
+            return 80;
+        });
+        add("leash check", c -> {
+            var g = arena(net.minecraft.world.entity.animal.golem.IronGolem.class).stream().findFirst().orElse(null);
+            Mob z = arena(Mob.class).stream().filter(m -> m.entityTags().contains("mtlure")).findFirst().orElse(null);
+            double d = g == null ? 0 : g.position().distanceTo(leashHome);
+            check("a golem is never lured far from its village: it turns back", g != null && z != null && d < 33 && g.distanceTo(z) > 8, String.format(Locale.ROOT, "%.1f from home, target %s, %s", d, g == null ? "-" : g.getTarget(), g == null || c.minds.mind(g) == null ? "-" : c.minds.mind(g).lastAct));
+            clearArena();
+            return 0;
+        });
+        // a raid fights as an army
+        add("raid", c -> {
+            clearArena(); clearWild();
+            fp.setGameMode(net.minecraft.world.level.GameType.CREATIVE);                // the band has no player to go for: the golem first
+            c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\",\"mtg\"],PersistenceRequired:1b}", ax.getX() - 4.5, ax.getY(), ax.getZ() + .5));
+            for (int i = -1; i <= 1; i += 2) c.run(String.format(Locale.ROOT, "summon minecraft:villager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() - 10.5, ax.getY(), ax.getZ() + i * 3.5));
+            for (int i = -1; i <= 1; i += 2) c.run(String.format(Locale.ROOT, "summon minecraft:vindicator %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 10.5, ax.getY(), ax.getZ() + i * 6.5));
+            for (int i = -1; i <= 1; i++) c.run(String.format(Locale.ROOT, "summon minecraft:pillager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 16.5, ax.getY(), ax.getZ() + i * 15.5 + .5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:evoker %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 17.5, ax.getY(), ax.getZ() + .5));
+            raidSeen.clear();
+            return 0;
+        });
+        waitFor("raid plays out", 200, () -> {
+            for (Mob m : arena(Mob.class)) { var md = c().minds.mind(m); if (md != null && md.lastAct != null) raidSeen.add(m.getType().toShortString() + ":" + md.lastAct); }
+            return false;
+        }, () -> {
+            String all = String.join(", ", raidSeen);
+            check("a spread-out raid gathers before it attacks", raidSeen.stream().anyMatch(t -> t.contains("gathers the band")), all);
+            check("the tanks take on the golem first", raidSeen.stream().anyMatch(t -> t.startsWith("vindicator:raid:charges the golem")), all);
+            check("the crossbows hold a line", raidSeen.stream().anyMatch(t -> t.startsWith("pillager:") && (t.contains("line") || t.contains("shoots") || t.contains("clear shot"))), all);
+            check("the caster stays safe behind the tanks", raidSeen.stream().anyMatch(t -> t.startsWith("evoker:") && (t.contains("behind the tanks") || t.contains("casts"))), all);
+            check("the golem goes for the casters and archers first", raidSeen.stream().anyMatch(t -> t.startsWith("iron_golem:") && (t.contains("caster") || t.contains("archers"))), all);
+            clearArena();
+            for (var v : level.getEntitiesOfClass(net.minecraft.world.entity.monster.Vex.class, new net.minecraft.world.phys.AABB(ax).inflate(40), e -> true)) v.discard();
+            fp.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
         });
         // cerebellum
         add("cerebellum", c -> {

@@ -927,8 +927,11 @@ public final class Minds {
         }
         // who hurt a villager near this golem lately
         if (tick % 5 == 0) for (AbstractVillager v : ls.getEntitiesOfClass(AbstractVillager.class, g.getBoundingBox().inflate(48), LivingEntity::isAlive))
-            if (v.getLastHurtByMob() instanceof net.minecraft.world.entity.player.Player p && v.tickCount - v.getLastHurtByMobTimestamp() < 100)
+            if (v.getLastHurtByMob() instanceof net.minecraft.world.entity.player.Player p && v.tickCount - v.getLastHurtByMobTimestamp() < 100
+                    && !p.isCreative() && !p.isSpectator()) {
                 grudge.put(p.getUUID(), tick + 300);
+                if (g.getTarget() == null && p.distanceTo(g) < 24 && !g.isPlayerCreated()) g.setTarget(p);   // the golem comes
+            }
         // a player it may not fight (never hurt a villager or the golem): let go
         if (g.getTarget() instanceof net.minecraft.world.entity.player.Player p && grudge.getOrDefault(p.getUUID(), 0L) < tick) {
             g.setTarget(null);
@@ -945,6 +948,17 @@ public final class Minds {
         }
     }
 
+    /** why reaches() says what it says, for the self-test report */
+    public String reachInfo(IronGolem g, Mob t) {
+        var nav = g.getNavigation(); var cur = nav.getPath();
+        var p = nav.createPath(t, 1);
+        return String.format(java.util.Locale.ROOT, "dist %.1f, dy %.1f, onGround %s, path %s%s", g.distanceTo(t), t.getY() - g.getY(), g.onGround(),
+                p == null ? "null" : (p.canReach() ? "reaches" : "stops at " + p.getEndNode().asBlockPos().toShortString() + " of " + p.getNodeCount()), p != null && p == cur ? " (the one it walks)" : "");
+    }
+
+    /** a player is forgiven at once (the self-test, an admin): no golem holds a grudge any more */
+    public void forgive(ServerPlayer p) { grudge.remove(p.getUUID()); }
+
     /** remembered per golem and target: {1 reachable / 0 not, until when} */
     final Map<String, long[]> reachMemo = new HashMap<>();
     /** can the golem walk to it? sight is not enough (a cave below, a fence) and no sight is not a no (round a corner) */
@@ -952,11 +966,21 @@ public final class Minds {
         if (g.distanceTo(t) < 2.5) return true;
         if (Math.abs(t.getY() - g.getY()) > 8) return false;                 // a cave far below or a cliff above
         if (g.distanceTo(t) > 14) return true;                               // too far for the pathfinder to tell yet: go, and ask again closer by
+        if (!g.onGround()) return true;                                      // mid-jump or knocked back: the pathfinder can't plan now, that is no "no"
         String k = g.getUUID() + "|" + t.getUUID();
         long[] m = reachMemo.get(k);
         if (m != null && m[1] >= tick) return m[0] == 1;
         net.minecraft.world.level.pathfinder.Path path = g.getNavigation().createPath(t, 1);
-        boolean ok = path != null && path.canReach();
+        if (path == null) return true;                                       // no plan at all (busy, not loaded): ask again later
+        // the navigation hands back the path it is already walking when the target block is the same; that one was planned
+        // from further away and may stop short only because of its range. That is no "no": ask again in a while.
+        if (path == g.getNavigation().getPath() && !path.canReach()) return true;
+        boolean ok = path.canReach();
+        if (!ok && path.getEndNode() != null && Math.abs(t.getY() - g.getY()) < 3) {
+            // the search stopped before it got there (its node budget), not at a wall: on about the same level, keep going
+            var end = path.getEndNode();
+            if (Math.hypot(end.x + .5 - t.getX(), end.z + .5 - t.getZ()) > 3) ok = true;
+        }
         reachMemo.put(k, new long[]{ok ? 1 : 0, tick + (ok ? 40 : 200)});   // a dead end is asked again only after 10 s
         return ok;
     }

@@ -18,8 +18,9 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * A gorge village (canyons of the new style only, and only when gorgeVillages is on): round bubble huts set into both walls
- * low above the river, joined by sagging rope bridges that zig-zag across the water, with a ladder down to a little boat dock.
+ * A gorge village (canyons of the new style only, and only when gorgeVillages is on): wooden cliff houses on natural rock
+ * balconies in both walls, joined by sagging rope bridges that hang across the water, each house with a bed, a job block
+ * and a villager. The wood follows the land around the canyon.
  * The whole village is worked out once from the canyon's own plan (not from the blocks that happen to be there), so every
  * chunk builds exactly its own part of the same village and it always comes out whole: the huts carve their own room, a rock
  * pier ties each hut to the wall behind it, and the bridges clear their own way.
@@ -46,6 +47,7 @@ record GorgeVillage() implements Feature {
         final Set<Long> keep = new HashSet<>();                      // hut and bridge blocks: never overwritten by clearing
         final Set<Long> fillOnly = new HashSet<>();                  // the pier: only fills open space, never replaces rock
         String wood = "spruce";                                       // the village's wood, after the biome it stands in
+        final Map<Long, Integer> walk = new HashMap<>();              // bridge walkway column -> highest deck block (kept open at the end)
         final List<BlockPos> villagers = new ArrayList<>();             // one villager per house, spawned with its chunk
         static long key(int x, int y, int z) { return BlockPos.asLong(x, y, z); }
         void set(int x, int y, int z, BlockState s, boolean solidPart) {
@@ -62,7 +64,34 @@ record GorgeVillage() implements Feature {
             blocks.put(k, idx(st)); fillOnly.add(k);
         }
         void air(int x, int y, int z) { set(x, y, z, Blocks.AIR.defaultBlockState(), false); }
+        /** Air that wins over everything built before it (a walkway must stay open, whatever got built in it). */
+        void open(int x, int y, int z) { set(x, y, z, Blocks.AIR.defaultBlockState(), true); }
+        /** fences and panes as a player would see them placed: joined to their neighbours (worldgen sets no shapes itself) */
+        void joinUp() {
+            var cross = net.minecraft.world.level.block.CrossCollisionBlock.PROPERTY_BY_DIRECTION;
+            for (var e : new ArrayList<>(blocks.entrySet())) {
+                BlockState st = PALETTE.get(e.getValue());
+                boolean fence = st.getBlock() instanceof net.minecraft.world.level.block.FenceBlock;
+                boolean pane = st.getBlock() instanceof net.minecraft.world.level.block.IronBarsBlock;
+                if (!fence && !pane) continue;
+                BlockPos at = BlockPos.of(e.getKey());
+                BlockState out = st;
+                for (Direction d : Direction.Plane.HORIZONTAL) {
+                    Integer n = blocks.get(BlockPos.asLong(at.getX() + d.getStepX(), at.getY(), at.getZ() + d.getStepZ()));
+                    boolean join = false;
+                    if (n != null) {
+                        BlockState ns = PALETTE.get(n);
+                        if (fence) join = ns.getBlock() instanceof net.minecraft.world.level.block.FenceBlock && ns.is(net.minecraft.tags.BlockTags.WOODEN_FENCES) == st.is(net.minecraft.tags.BlockTags.WOODEN_FENCES)
+                                || ns.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock || ns.isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO) && !(ns.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock);
+                        else join = ns.getBlock() instanceof net.minecraft.world.level.block.IronBarsBlock || ns.isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO) && !(ns.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock);
+                    } else if (pane) join = st.getValue(cross.get(d));                   // a pane keeps what it was told (it sits in a wall)
+                    out = out.setValue(cross.get(d), join);
+                }
+                if (out != st) blocks.put(e.getKey(), idx(out));
+            }
+        }
         Plan done() {
+            joinUp();
             for (var e : blocks.entrySet()) {
                 BlockPos b = BlockPos.of(e.getKey());
                 long ck = (((long) (b.getX() >> 4)) << 32) ^ ((b.getZ() >> 4) & 0xffffffffL);
@@ -194,10 +223,10 @@ record GorgeVillage() implements Feature {
         tx /= tl; tz /= tl;
         double nx = -tz, nz = tx;                                    // side +1 (near(): cross(v, w) > 0)
         long h = Verdon.hash(v.seed ^ 0xB0B, i, (long) m.cx);
-        // cliff houses in a zig-zag up the canyon: sides alternate, every pair one storey higher; rope bridges join their
+        // cliff houses in a zig-zag up the canyon: sides alternate, each a few blocks higher than the last; rope bridges join their
         // balconies across the water. Houses stand square to the compass (the closest one to the canyon's own direction).
         double[] along = {-36, -20, -4, 12, 28};
-        int[] lvl = {v.sea + 12, v.sea + 12, v.sea + 22, v.sea + 22, v.sea + 32};
+        int[] lvl = {v.sea + 12, v.sea + 15, v.sea + 18, v.sea + 21, v.sea + 24};   // a gentle climb: every bridge walkable without jumping
         int firstSide = Verdon.rnd(h, 1) < 0.5 ? 1 : -1;
         int[][] bal = new int[along.length][];
         int[][] house = new int[along.length][];
@@ -214,8 +243,24 @@ record GorgeVillage() implements Feature {
             house[k] = new int[]{ax, lvl[k] - 2, az, sx, sz};
             bal[k] = cliffHouse(b, v, ax, lvl[k] - 2, az, sx, sz, h ^ k);
         }
-        for (int k = 0; k + 1 < along.length; k++)
-            bridge(b, v, bal[k][0], bal[k][1], bal[k][2], bal[k + 1][0], bal[k + 1][1], bal[k + 1][2]);
+        // bridges from veranda to veranda: each takes the pair of free spots on the two decks that lie closest together,
+        // so two bridges never come in at the same place
+        boolean[][] used = new boolean[along.length][4];
+        for (int k = 0; k + 1 < along.length; k++) {
+            int bi = 0, bj = 0; double bd = 1e18;
+            for (int si = 0; si < 4; si++) for (int sj = 0; sj < 4; sj++) {
+                if (used[k][si] || used[k + 1][sj]) continue;
+                double d = Math.hypot(bal[k][3 + 2 * si] - bal[k + 1][3 + 2 * sj], bal[k][4 + 2 * si] - bal[k + 1][4 + 2 * sj]);
+                if (d < bd) { bd = d; bi = si; bj = sj; }
+            }
+            used[k][bi] = true; used[k + 1][bj] = true;
+            bridge(b, v, bal[k][3 + 2 * bi], bal[k][1], bal[k][4 + 2 * bi], bal[k + 1][3 + 2 * bj], bal[k + 1][1], bal[k + 1][4 + 2 * bj]);
+        }
+        // every walkway open at the end, after all bridges: no rail of one bridge ends up across another
+        for (var e : b.walk.entrySet()) {
+            BlockPos q = BlockPos.of(e.getKey());
+            for (int up = 1; up <= 3; up++) b.open(q.getX(), e.getValue() + up, q.getZ());
+        }
         // no dock: nothing below the houses reaches down to the water
         int[][] hut = {{bal[0][0], bal[0][1] + 2, bal[0][2]}};
         AllayCompanions.LOG.info("Allay Companions: gorge village planned at {} {} {}", hut[0][0], hut[0][1], hut[0][2]);
@@ -227,6 +272,11 @@ record GorgeVillage() implements Feature {
     static BlockState st(Block b, Direction f, boolean top) {
         return b.defaultBlockState().setValue(net.minecraft.world.level.block.StairBlock.FACING, f)
                 .setValue(net.minecraft.world.level.block.StairBlock.HALF, top ? net.minecraft.world.level.block.state.properties.Half.TOP : net.minecraft.world.level.block.state.properties.Half.BOTTOM);
+    }
+    /** a glass pane joined to the wall on both sides (worldgen sets no neighbour shapes, so it is told here) */
+    static BlockState pane(Direction along) {
+        var bp = net.minecraft.world.level.block.CrossCollisionBlock.PROPERTY_BY_DIRECTION;
+        return Blocks.GLASS_PANE.defaultBlockState().setValue(bp.get(along), true).setValue(bp.get(along.getOpposite()), true);
     }
     static Direction dir(int dx, int dz) { return dx > 0 ? Direction.EAST : dx < 0 ? Direction.WEST : dz > 0 ? Direction.SOUTH : Direction.NORTH; }
 
@@ -258,9 +308,11 @@ record GorgeVillage() implements Feature {
                 if (edgeA || front || back) {
                     boolean post = (edgeA && (front || back)) || (front && a == 0 && false);
                     if (post || y == y0 + H) s = post ? log : w[0].defaultBlockState().setValue(RotatedPillarBlock.AXIS, edgeA ? (Math.abs(sx) > 0 ? Direction.Axis.X : Direction.Axis.Z) : (Math.abs(ux) > 0 ? Direction.Axis.X : Direction.Axis.Z));
-                    else if (front && a == 0 && y <= y0 + 2) s = Blocks.AIR.defaultBlockState();          // the door
-                    else if (front && Math.abs(a) == 2 && (y == y0 + 2 || y == y0 + 3)) s = Blocks.GLASS_PANE.defaultBlockState();
-                    else if (edgeA && c == -1 && (y == y0 + 2 || y == y0 + 3)) s = Blocks.GLASS_PANE.defaultBlockState();
+                    else if (front && a == 0 && y <= y0 + 2)                                          // a real door: shuts the night out
+                        s = blk(b.wood + "_door").defaultBlockState().setValue(net.minecraft.world.level.block.DoorBlock.FACING, toRiver)
+                                .setValue(net.minecraft.world.level.block.DoorBlock.HALF, y == y0 + 1 ? net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER : net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+                    else if (front && Math.abs(a) == 2 && (y == y0 + 2 || y == y0 + 3)) s = pane(alongP);
+                    else if (edgeA && c == -1 && (y == y0 + 2 || y == y0 + 3)) s = pane(toWall);
                     else s = plank;
                 } else s = Blocks.AIR.defaultBlockState();
                 b.set(p[0], y, p[1], s, true);
@@ -289,9 +341,10 @@ record GorgeVillage() implements Feature {
         }
         int[] lamp = at.apply(0, 0);
         b.set(lamp[0], y0 + H, lamp[1], Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true), true);
-        int[] bar = at.apply(2, 2);
+        // a barrel and a crafting table by the front wall, clear of the bed, the job block and the way to the door
+        int[] bar = at.apply(-2, -3);
         b.set(bar[0], y0 + 1, bar[1], Blocks.BARREL.defaultBlockState(), true);
-        int[] tab = at.apply(-2, 2);
+        int[] tab = at.apply(2, -3);
         b.set(tab[0], y0 + 1, tab[1], Blocks.CRAFTING_TABLE.defaultBlockState(), true);
         // the roof: a gable with its ridge running into the wall, eaves overhanging one block, leaves growing over them
         for (int k = 0; k <= 4; k++) {
@@ -316,51 +369,63 @@ record GorgeVillage() implements Feature {
                 if (c > -4 && c < 3 && k < 4) for (int a = -(3 - k); a <= 3 - k; a++) { int[] p = at.apply(a, c); b.set(p[0], y, p[1], Blocks.AIR.defaultBlockState(), true); }
             }
         }
-        // the balcony: two blocks deep in front, fence rails, a lantern on each outer corner, vines below
-        for (int a = -3; a <= 3; a++) for (int c = -7; c <= -5; c++) {
+        // the veranda: a wide wooden deck in front of the house where the bridges come in, a fence round it, a lantern on
+        // each outer corner and vines below its front edge
+        for (int a = -5; a <= 5; a++) for (int c = -10; c <= -5; c++) {
             int[] p = at.apply(a, c);
-            b.set(p[0], y0, p[1], w[3].defaultBlockState().setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.TOP), true);
+            b.set(p[0], y0, p[1], ((a + c) & 1) == 0 ? plank : w[3].defaultBlockState().setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.TOP), true);
             for (int up = 1; up <= 3; up++) b.air(p[0], y0 + up, p[1]);
-            boolean rail = (c == -7 && a != 0 && a != 1 && a != -1) || Math.abs(a) == 3;
+            boolean rail = c == -10 || Math.abs(a) == 5;
             if (rail) b.set(p[0], y0 + 1, p[1], w[4].defaultBlockState(), true);
-            if (a == 3 && c == -7) b.set(p[0], y0 + 2, p[1], Blocks.LANTERN.defaultBlockState(), true);
-            if (c == -7 && Verdon.rnd(seed, 200 + n++) < 0.45) {
+            if (Math.abs(a) == 5 && c == -10) b.set(p[0], y0 + 2, p[1], Blocks.LANTERN.defaultBlockState(), true);
+            if (c == -10 && Verdon.rnd(seed, 200 + n++) < 0.45) {
                 int len = 2 + (int) (Verdon.rnd(seed, 300 + n++) * 5);
                 for (int t = 1; t <= len; t++)
                     b.set(p[0] - sx, y0 - t, p[1] - sz, Blocks.VINE.defaultBlockState().setValue(net.minecraft.world.level.block.VineBlock.getPropertyForFace(toWall), true), true);
             }
         }
         // flower boxes along the balcony rail
-        for (int a : new int[]{-2, 2}) { int[] p = at.apply(a, -6); b.set(p[0], y0 + 1, p[1], VerdonGorge.leaves(Blocks.FLOWERING_AZALEA_LEAVES), true); }
+        // flower boxes set into the railing (never on the deck, where you would have to climb over them)
+        for (int[] ac : new int[][]{{-4, -10}, {4, -10}, {-5, -6}, {5, -6}}) { int[] p = at.apply(ac[0], ac[1]); b.set(p[0], y0 + 1, p[1], VerdonGorge.leaves(Blocks.FLOWERING_AZALEA_LEAVES), true); }
         // diagonal log struts under the overhang: from the balcony edge down and back into the cliff, never down to the water
-        for (int a : new int[]{-3, 0, 3}) for (int t = 0; t <= 9; t++) {
-            int[] p = at.apply(a, -7 + t);
-            if (t <= 6) b.set(p[0], y0 - 1 - t, p[1], log, true);
+        for (int a : new int[]{-5, 0, 5}) for (int t = 0; t <= 12; t++) {
+            int[] p = at.apply(a, -10 + t);
+            if (t <= 8) b.set(p[0], y0 - 1 - t, p[1], log, true);
             else b.fill(p[0], y0 - 1 - t, p[1], log);                     // the last part only where there is no rock yet
-            if (t >= 1 && t <= 6) b.set(p[0], y0 - t, p[1], st(w[2], toWall, true), true);   // smooths the diagonal into a ramp
+            if (t >= 1 && t <= 8) b.set(p[0], y0 - t, p[1], st(w[2], toWall, true), true);   // smooths the diagonal into a ramp
         }
         // a natural ledge: a lip of the cliff grows out under and beside the house, so it stands on a rock balcony that tapers
         // down into the wall. Fill-only (never replaces rock that is there) and never at or below the water.
         java.util.Map<Integer, Integer> front = new java.util.HashMap<>();
         for (int a = -7; a <= 7; a++) for (int c = -9; c <= 4; c++) {
             int[] p = at.apply(a, c);
-            boolean underHouse = Math.abs(a) <= 3 && c >= -7;
+            boolean underHouse = Math.abs(a) <= 5 && c >= -10;
             int top = underHouse ? y0 - 1 : y0 + (c >= -1 ? 1 : 0);
-            for (int dy = 0; dy <= 9; dy++) {
+            // not a slab of rock but a lump that hangs from the wall: deepest in the middle and toward the wall, thinning to
+            // a rough point under the front, with an uneven belly (no flat bottom, no flat front)
+            double lob = 1 - Math.abs(a) / 8.0, back = (c + 9) / 13.0;
+            int maxDep = (int) Math.round(2 + 7 * lob * lob + 3 * back + 2.5 * v.noise3(p[0] / 3.0, 7.7, p[1] / 3.0));
+            for (int dy = 0; dy <= maxDep; dy++) {
                 int y = top - dy;
-                if (y <= v.sea + 1) break;
-                double nz = v.noise3(p[0] / 4.0, y / 4.0, p[1] / 4.0);
+                if (y <= v.sea + 2) break;
+                double nz = v.noise3(p[0] / 3.0, y / 3.0, p[1] / 3.0);
                 double dep = (underHouse ? dy : dy + 1);
-                if (c < -9 + dep * 0.85 + nz * 1.5) continue;                 // the front leans back toward the wall going down
-                if (Math.abs(a) > 7 - dep * 0.55 + nz * 1.5) continue;        // and narrows
+                if (c < -9 + dep * 0.7 + nz * 2.5) continue;                  // the front leans back toward the wall, lumpy
+                if (Math.abs(a) > 7 - dep * 0.5 + nz * 2.0) continue;          // and narrows
                 if (!underHouse && dy == 0 && Math.abs(a) <= 7 && nz < -0.55) continue;   // a ragged top edge
                 BlockState st;
                 if (dy == 0 && !underHouse) st = nz > 0.2 ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
                 else if (dy == 1 && !underHouse) st = Blocks.DIRT.defaultBlockState();
+                else if (nz > 0.5) st = Blocks.MOSS_BLOCK.defaultBlockState();                 // green patches down the faces
                 else st = VerdonGorge.stratum(v, p[0], y, p[1]);
                 b.fill(p[0], y, p[1], st);
                 int key = a * 64 + (y - y0 + 32);
                 front.merge(key, c, Math::min);
+                if (dy == maxDep && y - 1 > v.sea + 2) {                         // the underside: roots and a little greenery hanging off it
+                    double r = Verdon.rnd(seed, 2600 + (a + 8) * 31 + (c + 10));
+                    if (r < 0.18) b.fill(p[0], y - 1, p[1], Blocks.HANGING_ROOTS.defaultBlockState());
+                    else if (r < 0.26) b.fill(p[0], y - 1, p[1], VerdonGorge.leaves(Blocks.AZALEA_LEAVES));
+                }
                 if (dy == 0 && !underHouse) {                                // plants on top of the ledge
                     double r = Verdon.rnd(seed, 900 + (a + 8) * 31 + (c + 10));
                     if (r < 0.22) b.fill(p[0], y + 1, p[1], VerdonGorge.leaves(r < 0.07 ? Blocks.FLOWERING_AZALEA_LEAVES : Blocks.AZALEA_LEAVES));
@@ -381,9 +446,14 @@ record GorgeVillage() implements Feature {
             int[] p = at.apply(a, c);
             // a ragged top that slopes up toward the wall, so it reads as cliff rather than a box
             int topY = y0 + H + 1 + (c - 4) / 2 + (int) Math.round(2 * v.noise3(p[0] / 5.0, 3.3, p[1] / 5.0)) - (Math.abs(a) >= 5 ? 2 : 0);
-            for (int y = y0 - 6; y <= topY; y++) {
+            // the underside is no flat floor: it hangs deeper toward the wall and in the middle, lumpy, and its front face
+            // under the house juts in and out instead of being one plane
+            double un = v.noise3(p[0] / 3.0, 11.1, p[1] / 3.0);
+            int bottom = y0 - 2 - (int) Math.round(Math.max(0, c + 3) * 0.55 + (5 - Math.abs(a)) * 0.6 + 2.5 * un);
+            int faceC = (int) Math.round(1.6 * v.noise3(p[0] / 2.5, 5.5, p[1] / 2.5));
+            for (int y = bottom; y <= topY; y++) {
                 if (c < 4 && y >= y0 - 1) continue;                       // the house itself
-                if (c < 0 && y < y0 - 1) continue;                        // not under the overhang (struts and ledge there)
+                if (c < faceC && y < y0 - 1) continue;                    // not under the overhang (struts and ledge there)
                 BlockState st = y == topY ? (v.noise3(p[0] / 3.0, y, p[1] / 3.0) > 0.1 ? Blocks.MOSS_BLOCK : Blocks.GRASS_BLOCK).defaultBlockState()
                         : y == topY - 1 ? Blocks.DIRT.defaultBlockState() : VerdonGorge.stratum(v, p[0], y, p[1]);
                 b.fill(p[0], y, p[1], st);
@@ -391,71 +461,81 @@ record GorgeVillage() implements Feature {
                     b.fill(p[0], y + 1, p[1], VerdonGorge.leaves(Blocks.AZALEA_LEAVES));
             }
         }
-        int[] edge = at.apply(0, -7);
-        return new int[]{edge[0], y0, edge[1], sx, sz};
+        // where bridges can come in: the middle of each side and two spots along the front of the veranda
+        int[][] spots = {at.apply(-5, -8), at.apply(5, -8), at.apply(-2, -10), at.apply(2, -10)};
+        int[] mid = at.apply(0, -8);
+        return new int[]{mid[0], y0, mid[1], spots[0][0], spots[0][1], spots[1][0], spots[1][1], spots[2][0], spots[2][1], spots[3][0], spots[3][1]};
     }
 
-    /** A rope bridge: a sagging slatted deck, chunky stair rails, ribs that stick out, azalea and
-     *  vines draped along and under it, and squat anchor posts at both ends. No towers or overhead cables. */
+    /** A rope bridge: a sagging slatted deck, chunky stair rails, ribs that stick out, azalea draped along and under it,
+     *  and squat anchor posts at both ends. No towers or overhead cables. It is a real path: the deck rises and falls in
+     *  half-block steps (players walk it without jumping, villagers path over it), and the three-wide walkway, from one
+     *  balcony to the other, is kept open: no post, rail or flower box of the houses ends up in it. */
     static void bridge(Builder b, Verdon v, int ax, int ay, int az, int cx, int cy, int cz) {
         double dx = cx - ax, dz = cz - az, len = Math.hypot(dx, dz);
         double ux = dx / len, uz = dz / len, px = -uz, pz = ux;
-        double sag = Math.min(4, len / 10.0);
-        int steps = (int) Math.ceil(len * 2);
-        var SLAB = net.minecraft.world.level.block.SlabBlock.TYPE; var TOP = net.minecraft.world.level.block.state.properties.SlabType.TOP;
-        Direction fwd = Math.abs(ux) > Math.abs(uz) ? (ux > 0 ? Direction.EAST : Direction.WEST) : (uz > 0 ? Direction.SOUTH : Direction.NORTH);
+        // the sag, kept so shallow that the steepest bit (at the ends) still climbs at most half a block per block
+        double sag = Math.max(0, Math.min(Math.min(4, len / 10.0), (0.45 * len - Math.abs(cy - ay)) / 4.0));
+        int steps = (int) Math.ceil(len * 3);
+        var SLAB = net.minecraft.world.level.block.SlabBlock.TYPE;
+        var TOP = net.minecraft.world.level.block.state.properties.SlabType.TOP; var BOTTOM = net.minecraft.world.level.block.state.properties.SlabType.BOTTOM;
         Direction.Axis across = Math.abs(px) > Math.abs(pz) ? Direction.Axis.X : Direction.Axis.Z;
+        Map<Long, Integer> walk = b.walk;                                  // walkway column -> the highest deck block in it
+        // anchor posts first (a step onto the bridge from each balcony, beside the deck), so the walkway is cleared after them
+        for (int side : new int[]{-1, 1})
+            for (int[] e : new int[][]{{ax, ay, az, 1}, {cx, cy, cz, -1}}) {
+                int ex = (int) Math.round(e[0] + ux * e[3] * 1.5 + px * side * 2.5), ez = (int) Math.round(e[2] + uz * e[3] * 1.5 + pz * side * 2.5);
+                for (int up = -2; up <= 1; up++) b.set(ex, e[1] + up, ez, stripped(b.wood).defaultBlockState(), true);
+                b.set(ex, e[1] + 2, ez, Blocks.LANTERN.defaultBlockState(), true);
+            }
         for (int s = 0; s <= steps; s++) {
             double t = s / (double) steps;
             double x = ax + dx * t, z = az + dz * t;
-            int y = (int) Math.round(ay + (cy - ay) * t - sag * 4 * t * (1 - t));
+            // walking surface in half blocks: the balconies' top slabs are at ay/cy, so the surface there is ay+1
+            double surf = (ay + 1) + (cy - ay) * t - sag * 4 * t * (1 - t);
+            int h = (int) Math.round(surf * 2);
+            boolean half = (h & 1) == 1;
+            int y = half ? (h - 1) / 2 : h / 2 - 1;                         // the deck block: a bottom slab (half) or a top slab/slat
             int ix = (int) Math.round(x), iz = (int) Math.round(z);
-            // slatted middle: trapdoor slats and planks alternate every block
-            b.set(ix, y, iz, ((s / 2) % 2 == 0)
+            BlockState slatTop = ((s / 3) % 2 == 0)
                     ? trapdoor(b.wood).defaultBlockState().setValue(net.minecraft.world.level.block.TrapDoorBlock.HALF, net.minecraft.world.level.block.state.properties.Half.TOP)
-                    : slab(b.wood).defaultBlockState().setValue(SLAB, TOP), true);
+                    : slab(b.wood).defaultBlockState().setValue(SLAB, TOP);
+            BlockState deck = half ? slab(b.wood).defaultBlockState().setValue(SLAB, BOTTOM) : slatTop;
+            BlockState edge = slab(b.wood).defaultBlockState().setValue(SLAB, half ? BOTTOM : TOP);
+            b.set(ix, y, iz, deck, true);
+            walk.merge(Builder.key(ix, 0, iz), y, Math::max);
             for (int side : new int[]{-1, 1}) {
-                b.set((int) Math.round(x + px * side), y, (int) Math.round(z + pz * side), slab(b.wood).defaultBlockState().setValue(SLAB, TOP), true);
-                // the rail: a thick beam of stairs riding along each edge
+                int wx = (int) Math.round(x + px * side), wz = (int) Math.round(z + pz * side);
+                b.set(wx, y, wz, edge, true);
+                walk.merge(Builder.key(wx, 0, wz), y, Math::max);
+                // the rail: a beam along each edge, a light fence on it with a clump of leaves now and then
                 int ex = (int) Math.round(x + px * side * 2), ez = (int) Math.round(z + pz * side * 2);
-                b.set(ex, y, ez, slab(b.wood).defaultBlockState().setValue(SLAB, TOP), true);
-                // a light rail: a fence, with a clump of leaves growing over it now and then
-                boolean leafy = Math.floorMod(s * 5 + side * 3 + ax, 9) == 0;
+                b.set(ex, y, ez, slab(b.wood).defaultBlockState().setValue(SLAB, TOP), true);   // always a top slab: the fence sits on it, never floats
+                boolean leafy = Math.floorMod(s * 5 + side * 3 + ax, 13) == 0;
                 b.set(ex, y + 1, ez, leafy ? VerdonGorge.leaves(Math.floorMod(s + az, 3) == 0 ? Blocks.FLOWERING_AZALEA_LEAVES : Blocks.AZALEA_LEAVES)
                         : fence(b.wood).defaultBlockState(), true);
             }
-            for (int up = 1; up <= 3; up++) for (int side = -1; side <= 1; side++)
-                b.air((int) Math.round(x + px * side), y + up, (int) Math.round(z + pz * side));
-            // ribs every two blocks: a log under the deck that sticks out past both rails
-            if (s % 4 == 0 && s > 0 && s < steps)
+            // ribs: a log under the deck that sticks out past both rails
+            if (s % 6 == 0 && s > 0 && s < steps)
                 for (int side = -3; side <= 3; side++)
                     b.set((int) Math.round(x + px * side), y - 1, (int) Math.round(z + pz * side),
                             stripped(b.wood).defaultBlockState().setValue(RotatedPillarBlock.AXIS, across), true);
-            // azalea draped over the outside of the rails, vines trailing down from it
-            if (s % 2 == 1 && t > 0.06 && t < 0.94) {
-                int side = ((s / 3) & 1) == 0 ? 1 : -1;
+            // azalea draped under the outside of the rails, so it hangs from the bridge instead of floating beside it
+            if (s % 3 == 1 && t > 0.06 && t < 0.94) {
+                int side = ((s / 4) & 1) == 0 ? 1 : -1;
                 int gx = (int) Math.round(x + px * side * 2), gz = (int) Math.round(z + pz * side * 2);
                 boolean flower = Math.floorMod(s * 7 + ax, 5) == 0;
-                // tucked under the rail beam, so it hangs from the bridge instead of floating beside it
                 b.set(gx, y - 1, gz, (flower ? Blocks.FLOWERING_AZALEA_LEAVES : Blocks.AZALEA_LEAVES).defaultBlockState()
                         .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true), true);
-                // a second leaf block below some clumps; no loose vines here (a vine with only a ceiling face renders as a flat patch)
                 if (Math.floorMod(s * 13 + az, 3) == 0)
                     b.set(gx, y - 2, gz, Blocks.AZALEA_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true), true);
             }
-            if (s == steps / 2) {                                          // one lantern per bridge, hanging under the middle rib
+            if (s == steps / 2) {                                          // one lantern per bridge, hanging under the middle
                 int side = ((ax + az) & 1) == 0 ? 1 : -1;
                 b.set((int) Math.round(x + px * side * 3), y - 2, (int) Math.round(z + pz * side * 3),
                         Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true), true);
             }
         }
-        // squat anchor posts at both ends, each with a lantern on top
-        for (int side : new int[]{-1, 1})
-            for (int[] e : new int[][]{{ax, ay, az, -1}, {cx, cy, cz, 1}}) {
-                int ex = (int) Math.round(e[0] + px * side * 2), ez = (int) Math.round(e[2] + pz * side * 2);
-                for (int up = -2; up <= 1; up++) b.set(ex, e[1] + up, ez, stripped(b.wood).defaultBlockState(), true);
-                b.set(ex, e[1] + 2, ez, Blocks.LANTERN.defaultBlockState(), true);   // a lantern on every anchor post
-            }
     }
 
     /** A ladder down the wall from the first house's balcony to a small dock on the water. */
@@ -539,5 +619,57 @@ record GorgeVillage() implements Feature {
             } catch (Exception ex) { AllayCompanions.LOG.warn("Gorge village: could not place a villager at {}", vp.toShortString(), ex); }
         }
         return true;
+    }
+
+    /** height you stand at in a block column: the top of what you stand on */
+    static double floorAt(net.minecraft.server.level.ServerLevel lv, BlockPos q) {
+        var hs = lv.getBlockState(q);
+        var here = hs.getCollisionShape(lv, q);
+        boolean through = hs.getBlock() instanceof net.minecraft.world.level.block.DoorBlock                                       // you walk through a door
+                || hs.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock && hs.getValue(net.minecraft.world.level.block.TrapDoorBlock.OPEN);   // and past an open trapdoor
+        if (!here.isEmpty() && !through) return q.getY() + here.max(Direction.Axis.Y);
+        var below = lv.getBlockState(q.below()).getCollisionShape(lv, q.below());
+        return below.isEmpty() ? q.getY() - 1 : q.getY() - 1 + below.max(Direction.Axis.Y);
+    }
+    static String around(net.minecraft.server.level.ServerLevel lv, BlockPos q) {
+        StringBuilder sb = new StringBuilder();
+        for (int dy = -1; dy <= 2; dy++) { var st = lv.getBlockState(q.above(dy)); sb.append(dy).append('=').append(st.getBlock().getDescriptionId()); if (dy < 2) sb.append(' '); }
+        return sb.toString();
+    }
+    /**
+     * Walks the village as a villager would: a path from each house to the next. Returns {stops, jumps}: where a path
+     * stops short (with the blocks there), and every place along the way where the floor rises more than half a block.
+     */
+    public static List<String>[] walkReport(net.minecraft.server.level.ServerLevel lv, Plan p) {
+        @SuppressWarnings("unchecked") List<String>[] out = new List[]{new ArrayList<String>(), new ArrayList<String>()};
+        // the whole village loaded first: the pathfinder treats a chunk that is not loaded yet as empty air
+        for (int cx = (p.minX - 16) >> 4; cx <= (p.maxX + 16) >> 4; cx++) for (int cz = (p.minZ - 16) >> 4; cz <= (p.maxZ + 16) >> 4; cz++) lv.getChunk(cx, cz);
+        for (int k = 0; k + 1 < p.villagers.size(); k++) {
+            BlockPos a = p.villagers.get(k), bpos = p.villagers.get(k + 1);
+            // a test villager on the house floor, with the navigation villagers use (doors open, it walks)
+            var walker = net.minecraft.world.entity.EntityTypes.VILLAGER.create(lv, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+            if (walker == null) continue;
+            walker.snapTo(a.getX() + .5, a.getY(), a.getZ() + .5, 0, 0);
+            walker.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE).setBaseValue(96);
+            walker.setOnGround(true);
+            var path = walker.getNavigation().createPath(bpos, 1);
+            if (path == null) out[0].add("house " + (k + 1) + " -> " + (k + 2) + ": no path (from " + walker.blockPosition().toShortString() + ", on ground " + walker.onGround() + ")");
+            else {
+                double prev = Double.NaN;
+                for (int i = 0; i < path.getNodeCount(); i++) {
+                    BlockPos q = path.getNode(i).asBlockPos();
+                    double hh = floorAt(lv, q);
+                    if (!Double.isNaN(prev) && hh - prev > 0.6) out[1].add(q.toShortString() + " [" + around(lv, q) + "]");
+                    prev = hh;
+                }
+                if (!path.canReach()) {
+                    BlockPos e = path.getEndNode().asBlockPos();
+                    StringBuilder way = new StringBuilder();
+                    for (int i = 0; i < path.getNodeCount(); i++) { BlockPos q = path.getNode(i).asBlockPos(); way.append(q.getX() - a.getX()).append(',').append(q.getY() - a.getY()).append(',').append(q.getZ() - a.getZ()).append(' '); }
+                    out[0].add("house " + (k + 1) + " -> " + (k + 2) + ": stops at " + e.toShortString() + " [" + around(lv, e) + "] from " + a.toShortString() + " via " + way.toString().trim());
+                }
+            }
+        }
+        return out;
     }
 }

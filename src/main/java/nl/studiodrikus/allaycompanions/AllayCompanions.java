@@ -146,6 +146,27 @@ public class AllayCompanions implements ModInitializer {
                                 src.sendSuccess(() -> Component.literal(r), false);
                                 return 1;
                             }))
+                            .then(Commands.literal("walk").requires(src -> devTools()).executes(ctx -> {
+                                // walks the nearest gorge village from house to house and reports where it stops or needs a jump
+                                var src = ctx.getSource(); var lv = src.getLevel();
+                                Verdon v = Verdon.of(lv.getChunkSource().randomState());
+                                if (v == null) return 0;
+                                var at = net.minecraft.core.BlockPos.containing(src.getPosition());
+                                Verdon.Massif best = null; double bd = 1e18;
+                                for (int a = -2; a <= 2; a++) for (int b = -2; b <= 2; b++) {
+                                    Verdon.Massif m = v.cell(Math.floorDiv(at.getX(), v.cellSize()) + a, Math.floorDiv(at.getZ(), v.cellSize()) + b);
+                                    if (m == Verdon.NONE) continue;
+                                    double d = Math.hypot(m.sx - at.getX(), m.sz - at.getZ());
+                                    if (d < bd) { bd = d; best = m; }
+                                }
+                                GorgeVillage.Plan vp = best == null ? null : GorgeVillage.plan(v, best, lv);
+                                if (vp == null || vp.first == null) { src.sendSuccess(() -> Component.literal("no gorge village near here"), false); return 0; }
+                                var r = GorgeVillage.walkReport(lv, vp);
+                                String out = "walk: " + (r[0].isEmpty() ? "all houses reachable" : String.join(" | ", r[0])) + " ;; jumps: " + (r[1].isEmpty() ? "none" : String.join(" | ", r[1]));
+                                LOG.info(out);
+                                src.sendSuccess(() -> Component.literal(out), false);
+                                return 1;
+                            }))
                             .then(Commands.literal("gorge").executes(ctx -> {
                                 // the nearest Verdon massif and its quest site (like /locate, but quick)
                                 var src = ctx.getSource(); var lv = src.getLevel();

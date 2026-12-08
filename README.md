@@ -16,7 +16,7 @@ Download: [Modrinth](https://modrinth.com/mod/allay-companions) · [CurseForge](
 
 **The canyons.** New worlds grow deep, green canyons through tall white massifs: layered limestone walls with ivy and moss, ledges full of bushes, and a turquoise river at the bottom that always stays at sea level. They generate with the world, so they are simply there to be found.
 
-**The gorge villages.** Most canyons hide a small village: wooden cliff houses on natural rock balconies, joined by sagging rope bridges high above the water, each with its own villager. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
+**The gorge villages.** Most canyons hide a small village: wooden cliff houses on natural rock balconies, joined by sagging rope bridges high above the water, each with a door, a bed and its own villager. You can walk from house to house without a single jump. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
 
 **The spirits.** Somewhere in those walls, spirit allays hide, glittering softly. Find one and it asks the same thing every time: *free us from the Wizard.*
 
@@ -42,7 +42,7 @@ Talk to it in chat by starting with its name: *"Pip, follow me"*, *"Pip, where i
 - **It chops trees**, replants a sapling and helps with strip mining.
 - **It's yours**: give it a name, and a colour.
 
-It talks through a **local AI model** (Ollama) or any **OpenAI-compatible** service. Without one, it understands the most common requests through built-in rules, in English and Dutch. No connection is made unless the server owner configures one.
+It talks through a **local AI model** (Ollama) or any **OpenAI-compatible** service. Without one, it understands the most common requests through built-in rules, in English and Dutch. Out of the box it only looks for Ollama on the server itself (127.0.0.1); nothing is sent anywhere else unless the server owner configures an outside service.
 
 ---
 
