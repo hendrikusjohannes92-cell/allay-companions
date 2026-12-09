@@ -34,8 +34,9 @@ public class AllayCompanions implements ModInitializer {
     public void onInitialize() {
         // the Verdon gorges are part of world generation: register them before any world loads
         GorgeStructure.register();
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(s -> Terraces.SERVER = s);
         VerdonFeatures.register();
-        try { Config c0 = Config.load(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("allay_companions.json")); GorgeStructure.ENABLED = c0.generateGorges; GorgeVillage.ENABLED = c0.gorgeVillages; }
+        try { Config c0 = Config.load(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("allay_companions.json")); GorgeStructure.ENABLED = c0.generateGorges; GorgeVillage.ENABLED = c0.gorgeVillages; Verdon.NEW_CELL = Math.max(3000, Math.min(14000, c0.canyonSpacing)); Verdon.VARIETY = c0.canyonVariety; Terraces.apply(c0); }
         catch (Exception e) { LOG.warn("Allay Companions: could not read the config early", e); }
         // vulture models: Polymer sends them to players automatically (no client mod or pack to install)
         if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("polymer-resource-pack")) {
@@ -214,6 +215,9 @@ public class AllayCompanions implements ModInitializer {
                                 case "done" -> film.done();
                                 case "place" -> film.place(src.getLevel(), Integer.parseInt(a[1]), Integer.parseInt(a[2]), a.length > 3 ? Integer.valueOf(a[3]) : null);
                                 case "status" -> film.status();
+                                case "templates" -> Terraces.listTemplates(a.length > 1 ? a[1] : "");
+                                case "heights" -> Terraces.heights(src.getLevel(), Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]), a.length > 4 ? Integer.parseInt(a[4]) : 8);
+                                case "terrace" -> Terraces.gallery(src.getLevel(), Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]), a[4], java.util.Arrays.asList(a).subList(5, a.length));
                                 case "watch" -> film.watch();
                                 case "hit" -> film.hit(src.getLevel(), a.length > 1 ? a[1] : "iron_golem", net.minecraft.core.BlockPos.containing(src.getPosition()));
                                 case "trialtest" -> film.trialTest(src.getLevel(), net.minecraft.core.BlockPos.containing(src.getPosition()), a.length > 1 ? a[1] : "minecraft:trial_chamber/melee/zombie/normal");

@@ -703,6 +703,38 @@ public class SelfTest {
             return 0;
         });
 
+        // terrace buildings (config terraceBuildings): off by default, and when on each design fits and turns to the canyon
+        add("terrace buildings", c -> {
+            boolean was = Terraces.ENABLED; double share = Terraces.SHARE;
+            try {
+                Terraces.ENABLED = false;
+                check("terraces: off by default leaves every house a cliff house", Terraces.choose(42, 5) == null, null);
+                Terraces.ENABLED = true; Terraces.SHARE = 0.4;
+                String[] a1 = Terraces.choose(42, 5), a2 = Terraces.choose(42, 5);
+                int n = 0; for (String d : a1) if (d != null) n++;
+                check("terraces: 1 to 4 of 5 houses", n >= 1 && n <= 4, String.valueOf(n));
+                check("terraces: the same village always chooses the same", java.util.Arrays.equals(a1, a2), null);
+                var st = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState().setValue(net.minecraft.world.level.block.StairBlock.FACING, net.minecraft.core.Direction.EAST);
+                var re = Terraces.rewood(st, "oak", "spruce");
+                check("terraces: rebuilt in the village's wood, same shape", re.is(net.minecraft.world.level.block.Blocks.SPRUCE_STAIRS) && re.getValue(net.minecraft.world.level.block.StairBlock.FACING) == net.minecraft.core.Direction.EAST, re.toString());
+                check("terraces: dark oak is not taken for oak", Terraces.rewood(net.minecraft.world.level.block.Blocks.DARK_OAK_PLANKS.defaultBlockState(), "oak", "birch").is(net.minecraft.world.level.block.Blocks.DARK_OAK_PLANKS), null);
+                Verdon v = Verdon.of(server.overworld().getChunkSource().randomState());
+                for (String d : Terraces.OWN) {
+                    for (int[] sd : new int[][]{{0, 1}, {1, 0}, {0, -1}, {-1, 0}}) {
+                        GorgeVillage.Builder b = new GorgeVillage.Builder(); b.wood = "spruce";
+                        int[] bal = Terraces.terrace(b, v, 0, 100, 0, sd[0], sd[1], 7, d);
+                        boolean ok = bal != null && bal.length == 11 && b.blocks.size() > 300 && b.villagers.size() == 1;
+                        // the deck's middle lies on the canyon side of the wall point
+                        ok &= bal != null && (bal[0] * sd[0] + bal[2] * sd[1]) < 0;
+                        check("terraces: " + d + " builds facing " + sd[0] + "," + sd[1], ok, bal == null ? "null" : b.blocks.size() + " blocks");
+                    }
+                }
+            } catch (Exception e) {
+                check("terraces work", false, e.toString());
+            } finally { Terraces.ENABLED = was; Terraces.SHARE = share; }
+            return 0;
+        });
+
         // ---------- D: names, colours, places, fetch, unknown things
         sec("D details");
         add("name tag", c -> {

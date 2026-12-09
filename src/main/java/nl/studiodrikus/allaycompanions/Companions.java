@@ -148,7 +148,7 @@ public class Companions {
 
     public void startSelfTest() { SelfTest.active = new SelfTest(server); }
 
-    public void reloadConfig() { cfg = Config.load(cfgFile); kb.load(server); GorgeStructure.ENABLED = cfg.generateGorges; GorgeVillage.ENABLED = cfg.gorgeVillages; }
+    public void reloadConfig() { cfg = Config.load(cfgFile); kb.load(server); GorgeStructure.ENABLED = cfg.generateGorges; GorgeVillage.ENABLED = cfg.gorgeVillages; Terraces.apply(cfg); }
 
     // ------------------------------------------------------------------ persistence
     public PlayerData pd(ServerPlayer p) { return data.computeIfAbsent(p.getUUID().toString(), k -> new PlayerData()); }

@@ -23,16 +23,22 @@ public final class Verdon {
     /** Grid of canyon cells. Worlds that already have canyons keep the old wide grid, so nothing they explored ever moves;
      *  new worlds get the closer grid with smaller, higher massifs. */
     static final int CELL_LEGACY = 14000, CELL_NEW = 7500;
+    /** The grid for a new world (config canyonSpacing); a world keeps the grid it was made with (saved with its canyons). */
+    static volatile int NEW_CELL = CELL_NEW;
+    /** New canyons take the rock of their land (config canyonVariety). */
+    static volatile boolean VARIETY = false;
+    /** Rock of a canyon: limestone (the original), red rock, sandstone, granite. */
+    static final int LIMESTONE = 0, RED_ROCK = 1, SANDSTONE = 2, GRANITE = 3;
     volatile int cellSize = 0;
     boolean legacy() { return cellSize() == CELL_LEGACY; }
     public int cellSize() {
         int c = cellSize;
         if (c != 0) return c;
-        if (WORLD_DIR == null) return CELL_NEW;            // not decided before the world folder is known
+        if (WORLD_DIR == null) return NEW_CELL;            // not decided before the world folder is known
         synchronized (this) {
             if (cellSize == 0) {
                 if (decisions == null && WORLD_DIR != null) decisions = loadDecisions();
-                cellSize = gridFromFile != 0 ? gridFromFile : (decisions != null && !decisions.isEmpty() ? CELL_LEGACY : CELL_NEW);
+                cellSize = gridFromFile != 0 ? gridFromFile : (decisions != null && !decisions.isEmpty() ? CELL_LEGACY : NEW_CELL);
             }
             return cellSize;
         }
@@ -42,13 +48,13 @@ public final class Verdon {
     static Verdon of(RandomState rs) { return rs == null ? null : BY_STATE.get(rs); }
 
     final long seed; final int sea, floor;
-    final DensityFunction naturalSurface, origFinal, ridgesFn, contFn;
+    final DensityFunction naturalSurface, origFinal, ridgesFn, contFn, tempFn, humidFn;
     volatile RandomState rs;
     final ConcurrentHashMap<Long, Massif> cells = new ConcurrentHashMap<>();
     static final Massif NONE = new Massif();
     int replaced;
 
-    Verdon(long seed, int sea, NoiseRouter r) { this.seed = seed; this.sea = sea; this.floor = sea - 5; this.naturalSurface = r.chunkSurfaceLevel(); this.origFinal = r.finalDensity(); this.ridgesFn = r.ridges(); this.contFn = r.continents(); }
+    Verdon(long seed, int sea, NoiseRouter r) { this.seed = seed; this.sea = sea; this.floor = sea - 5; this.naturalSurface = r.chunkSurfaceLevel(); this.origFinal = r.finalDensity(); this.ridgesFn = r.ridges(); this.contFn = r.continents(); this.tempFn = r.temperature(); this.humidFn = r.vegetation(); }
 
     // ------------------------------------------------------------------ hooking into the terrain
     NoiseRouter wrap(NoiseRouter r) {
@@ -123,6 +129,8 @@ public final class Verdon {
         /** 1: the first canyons (a deep slot, kept exactly as they are); 2: canyons planned since 1.1 (river pools, benches and
          *  terraces, layered limestone, green walls, waterfalls). A canyon never changes style once any of its land exists. */
         int style = 1;
+        int rock = LIMESTONE;                       // since 1.3: the rock of the walls, after the climate (old canyons: limestone)
+        boolean gen13;                              // planned by 1.3 or later (its village may take a wood of its own)
         double[] wb2, b1, b2, bwA, bwB;              // style 2: river half-width, bench heights, bench widths per side
     }
 
@@ -159,6 +167,40 @@ public final class Verdon {
         int lo = y, hi = Math.min(318, y + 10);
         while (hi - lo > 1) { int mid = (lo + hi) >>> 1; if (s.sampleBlockValueUncached(origFinal, ix, mid, iz) > 0) lo = mid; else hi = mid; }
         return lo;
+    }
+
+    /** The rock of a new canyon, after the climate of its land: dry and hot gives red rock or sandstone, cold gives granite,
+     *  the rest limestone (now and then granite). The same for the same world and place. */
+    int rockFor(double x, double z, long h) {
+        RandomState s = rs;
+        if (s == null) return LIMESTONE;
+        double t = 0, w = 0; int n = 0;
+        for (int[] o : new int[][]{{0, 0}, {600, 0}, {-600, 0}, {0, 600}, {0, -600}}) {
+            t += s.sampleBlockValueUncached(tempFn, (int) x + o[0], sea + 40, (int) z + o[1]);
+            w += s.sampleBlockValueUncached(humidFn, (int) x + o[0], sea + 40, (int) z + o[1]); n++;
+        }
+        t /= n; w /= n;
+        double k = rnd(h, 120);
+        if (t > 0.2 && w < -0.1) return t > 0.55 && w < -0.35 && k < 0.6 ? SANDSTONE : RED_ROCK;
+        if (t < -0.45) return GRANITE;
+        return k < 0.2 ? GRANITE : LIMESTONE;
+    }
+
+    /** The rock of the canyon that holds (x, z), from the massifs already planned (limestone if none). */
+    private final ThreadLocal<long[]> lastRock = ThreadLocal.withInitial(() -> new long[]{Long.MIN_VALUE, 0});
+    int rockAt(int x, int z) {
+        long key = ((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL);
+        long[] c = lastRock.get();
+        if (c[0] == key) return (int) c[1];
+        int ix = Math.floorDiv(x, cellSize()), iz = Math.floorDiv(z, cellSize()), best = LIMESTONE; double bd = Double.MAX_VALUE;
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+            Massif m = cells.get(((long) (ix + a) << 32) ^ ((iz + b) & 0xffffffffL));
+            if (m == null || m == NONE) continue;
+            double d = Math.hypot(m.cx - x, m.cz - z);
+            if (d < bd && d < m.R * 2) { bd = d; best = m.rock; }
+        }
+        c[0] = key; c[1] = best;
+        return best;
     }
 
     Massif cell(int ix, int iz) {
@@ -291,7 +333,7 @@ public final class Verdon {
             m.R = 3000 + rnd(h, 1) * 3000;                 // slopes over 2,000-4,000 blocks (the top is the inner third)
             m.H = 75 + rnd(h, 2) * 35;
         } else {
-            m.R = 2000 + rnd(h, 1) * 1800;                 // closer together: slopes over 1,300-2,400 blocks
+            m.R = (2000 + rnd(h, 1) * 1800) * Math.max(0.55, Math.min(1, cellSize() / (double) CELL_NEW));   // a closer grid: smaller massifs
             m.H = 105 + rnd(h, 2) * 40;                    // and higher
         }
         m.cx = ix * (double) cellSize() + cellSize() * (0.25 + 0.5 * rnd(h, 3));
@@ -331,6 +373,8 @@ public final class Verdon {
         }
         if (!ok) return NONE;
         m.high = high;
+        m.gen13 = VARIETY && !old;
+        if (VARIETY && !old) m.rock = rockFor(m.cx, m.cz, h);
         // the river: from water, through the middle, to water
         // (a new world wants a long one: near the water at its ends the land is not lifted, so a short gorge stays low)
         List<double[]> best = null;
@@ -483,6 +527,8 @@ public final class Verdon {
             o.addProperty((String) e[0], Math.round((Double) e[1] * 1000) / 1000.0);
         o.addProperty("site", m.site);
         o.addProperty("style", m.style);
+        if (m.rock != LIMESTONE) o.addProperty("rock", m.rock);
+        if (m.gen13) o.addProperty("gen", 13);
         var pts = new com.google.gson.JsonArray();
         for (int i = 0; i < m.n; i++) { pts.add(Math.round(m.px[i] * 100) / 100.0); pts.add(Math.round(m.pz[i] * 100) / 100.0); }
         o.add("path", pts);
@@ -497,6 +543,8 @@ public final class Verdon {
         m.ph1 = o.get("ph1").getAsDouble(); m.ph2 = o.get("ph2").getAsDouble(); m.ph3 = o.get("ph3").getAsDouble(); m.ph4 = o.get("ph4").getAsDouble();
         m.high = o.get("high").getAsDouble(); m.siteSurf = o.get("siteSurf").getAsDouble();
         m.style = o.has("style") ? o.get("style").getAsInt() : 1;
+        m.rock = o.has("rock") ? o.get("rock").getAsInt() : LIMESTONE;
+        m.gen13 = o.has("gen") && o.get("gen").getAsInt() >= 13;
         var pts = o.getAsJsonArray("path");
         m.n = pts.size() / 2; m.px = new double[m.n]; m.pz = new double[m.n];
         for (int i = 0; i < m.n; i++) { m.px[i] = pts.get(2 * i).getAsDouble(); m.pz[i] = pts.get(2 * i + 1).getAsDouble(); }

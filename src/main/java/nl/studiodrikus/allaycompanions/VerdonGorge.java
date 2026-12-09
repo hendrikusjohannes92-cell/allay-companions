@@ -46,8 +46,41 @@ record VerdonGorge() implements Feature {
     }
     static BlockState leaves(Block b) { return b.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true); }
 
+    static Block blk(String id) { return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(id)); }
+    static final Block RED_CLAY = blk("red_terracotta"), ORANGE_CLAY = blk("orange_terracotta"), YELLOW_CLAY = blk("yellow_terracotta"), BROWN_CLAY = blk("brown_terracotta"), PLAIN_CLAY = blk("terracotta");
+
+    /** The rock of the walls, after the canyon's rock (see Verdon.rockFor). */
+    static BlockState stratum(Verdon v, int x, int y, int z) { return stratum(v, v.rockAt(x, z), x, y, z); }
+    static boolean dry(int rock) { return rock == Verdon.RED_ROCK || rock == Verdon.SANDSTONE; }
+    static BlockState stratum(Verdon v, int rock, int x, int y, int z) {
+        if (rock == Verdon.LIMESTONE) return limestone(v, x, y, z);
+        double band = v.noise3((x + z) / 40.0, y / 2.6, (x - z) / 40.0) + 0.1 * v.noise3(x / 9.0, y / 4.0, z / 9.0);
+        double bedLine = (y + 3 * v.noise3(x / 30.0, 1.7, z / 30.0)) % 7.0;
+        if (bedLine < 0) bedLine += 7;
+        if (rock == Verdon.RED_ROCK) {                                  // red rock: bands of red, orange and brown clay with sandstone ledges
+            if (bedLine < 0.8 && band > -0.15) return Blocks.SMOOTH_RED_SANDSTONE.defaultBlockState();
+            if (band > 0.32) return WHITE_CLAY.defaultBlockState();
+            if (band > 0.12) return ORANGE_CLAY.defaultBlockState();
+            if (band < -0.40) return BROWN_CLAY.defaultBlockState();
+            if (band < -0.22) return Blocks.RED_SANDSTONE.defaultBlockState();
+            return RED_CLAY.defaultBlockState();
+        }
+        if (rock == Verdon.SANDSTONE) {                                 // sandstone: pale slot canyon walls with yellow and white beds
+            if (bedLine < 0.8) return Blocks.SMOOTH_SANDSTONE.defaultBlockState();
+            if (band > 0.34) return WHITE_CLAY.defaultBlockState();
+            if (band > 0.18) return YELLOW_CLAY.defaultBlockState();
+            if (band < -0.42) return PLAIN_CLAY.defaultBlockState();
+            return Blocks.SANDSTONE.defaultBlockState();
+        }
+        // granite: pink granite and grey stone, dark tuff in the lower beds
+        if (bedLine < 0.7 && band > 0.0) return Blocks.TUFF.defaultBlockState();
+        if (band > 0.25) return Blocks.GRANITE.defaultBlockState();
+        if (band < -0.40) return Blocks.ANDESITE.defaultBlockState();
+        if (band < -0.25 && y < v.sea + 25) return Blocks.TUFF.defaultBlockState();
+        return Blocks.STONE.defaultBlockState();
+    }
     /** The limestone of the walls: pale beds of calcite and white clay between grey stone, as in the original gorge. */
-    static BlockState stratum(Verdon v, int x, int y, int z) {
+    static BlockState limestone(Verdon v, int x, int y, int z) {
         double band = v.noise3((x + z) / 40.0, y / 2.6, (x - z) / 40.0) + 0.1 * v.noise3(x / 9.0, y / 4.0, z / 9.0);
         double bedLine = (y + 3 * v.noise3(x / 30.0, 1.7, z / 30.0)) % 9.0;
         if (bedLine < 0) bedLine += 9;
@@ -74,6 +107,7 @@ record VerdonGorge() implements Feature {
             if (g == null) continue;
             Verdon.Massif m = (Verdon.Massif) g[0];
             if (m.style < 2) continue;
+            final int rock = m.rock; final boolean dry = dry(rock);
             double[] q = (double[]) g[1];
             int top = lv.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
             // ---- the water level: every opening below the river's surface near the canyon (caves, undercuts, pockets) is full,
@@ -90,7 +124,7 @@ record VerdonGorge() implements Feature {
                     if (ring || y < v.floor - 14) {
                         // only caves are closed: water that was already there (the sea or lake the river runs into) stays open
                         if (w.getFluidState().is(net.minecraft.tags.FluidTags.WATER)) continue;
-                        lv.setBlock(p, stratum(v, x, y, z), 2);
+                        lv.setBlock(p, stratum(v, rock, x, y, z), 2);
                     } else if (!(w.getFluidState().is(net.minecraft.tags.FluidTags.WATER) && w.getFluidState().isSource())) {
                         lv.setBlock(p, Blocks.WATER.defaultBlockState(), 2);
                     } else continue;
@@ -98,7 +132,7 @@ record VerdonGorge() implements Feature {
                 }
             }
             if (q[0] > v.halfAt(m, q, x, z, top) + 6) continue;                 // outside the canyon (its rock only needed the water work above)
-            double green = 0.6 + 0.4 * v.noise3(x / 30.0, 4.4, z / 30.0);        // greener and barer stretches
+            double green = (0.6 + 0.4 * v.noise3(x / 30.0, 4.4, z / 30.0)) * (dry ? 0.35 : 1);   // greener and barer stretches (dry rock: barer)
             double streak = v.noise3(x / 5.5, 9.1, z / 5.5) + 0.35 * v.noise3(x / 2.0, 3.3, z / 2.0);   // where water seeps down: vertical green streaks
             for (int y = v.floor - 3; y <= top; y++) {
                 p.set(x, y, z);
@@ -106,7 +140,7 @@ record VerdonGorge() implements Feature {
                 // ---- no lava in the canyon (and no stray water above the river either): lava becomes rock, and water
                 // above the river's level that is not one of the planned springs is sealed, so the water level is always right
                 if (s.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || (y >= v.sea && s.getFluidState().is(net.minecraft.tags.FluidTags.WATER) && s.getFluidState().isSource())) {
-                    lv.setBlock(p, s.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || !lv.getBlockState(p.above()).isAir() ? stratum(v, x, y, z) : Blocks.AIR.defaultBlockState(), 2);
+                    lv.setBlock(p, s.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || !lv.getBlockState(p.above()).isAir() ? stratum(v, rock, x, y, z) : Blocks.AIR.defaultBlockState(), 2);
                     any = true; continue;
                 }
                 if (s.is(Blocks.SNOW) || s.is(Blocks.POINTED_DRIPSTONE)) { lv.setBlock(p, Blocks.AIR.defaultBlockState(), 2); continue; }
@@ -120,13 +154,13 @@ record VerdonGorge() implements Feature {
                 if (!upOpen && side == null && !downOpen) continue;
                 any = true;
                 if (y <= v.sea) {                                                  // the river bed and the water's edge
-                    if (wallRock(s) && !s.is(Blocks.GRAVEL)) lv.setBlock(p, r.nextFloat() < 0.35 ? Blocks.MOSSY_COBBLESTONE.defaultBlockState() : stratum(v, x, y, z), 2);
+                    if (wallRock(s) && !s.is(Blocks.GRAVEL)) lv.setBlock(p, !dry && r.nextFloat() < 0.35 ? Blocks.MOSSY_COBBLESTONE.defaultBlockState() : stratum(v, rock, x, y, z), 2);
                     continue;
                 }
                 if (loose && side != null && y > v.sea) {
                     // soil or sand on the edge of a step: a mossy top, rock below it, never a brown side
-                    lv.setBlock(p, upOpen ? Blocks.MOSS_BLOCK.defaultBlockState() : stratum(v, x, y, z), 2);
-                    if (upOpen && lv.getBlockState(p.above()).isAir() && r.nextFloat() < 0.4) lv.setBlock(p.above(), Blocks.MOSS_CARPET.defaultBlockState(), 2);
+                    lv.setBlock(p, upOpen && !dry ? Blocks.MOSS_BLOCK.defaultBlockState() : stratum(v, rock, x, y, z), 2);
+                    if (upOpen && !dry && lv.getBlockState(p.above()).isAir() && r.nextFloat() < 0.4) lv.setBlock(p.above(), Blocks.MOSS_CARPET.defaultBlockState(), 2);
                     continue;
                 }
                 if (upOpen) {
@@ -134,7 +168,7 @@ record VerdonGorge() implements Feature {
                     // showing on the sides), with moss and bushes hanging over them
                     boolean edge = side != null;
                     if (edge) {
-                        if (wallRock(s)) lv.setBlock(p, stratum(v, x, y, z), 2);
+                        if (wallRock(s)) lv.setBlock(p, stratum(v, rock, x, y, z), 2);
                         BlockPos up = p.above();
                         double k = r.nextDouble();
                         if (k < 0.10 * green + 0.05) {
@@ -193,11 +227,11 @@ record VerdonGorge() implements Feature {
                     }
                 }
                 if (!wallRock(s)) continue;
-                if (upOpen && side == null) { if (!VerdonFlora.rock(s)) lv.setBlock(p, Blocks.STONE.defaultBlockState(), 2); continue; }
+                if (upOpen && side == null) { if (!VerdonFlora.rock(s)) lv.setBlock(p, rock == Verdon.LIMESTONE ? Blocks.STONE.defaultBlockState() : stratum(v, rock, x, y, z), 2); continue; }
                 // ---- a face of the wall: layered limestone, darker and green where water seeps down
-                BlockState rock = stratum(v, x, y, z);
-                if (streak > 0.62 && y < top - 2) rock = (v.noise3(x / 3.0, y / 6.0, z / 3.0) > 0.1 ? Blocks.MOSS_BLOCK : Blocks.MOSSY_COBBLESTONE).defaultBlockState();
-                lv.setBlock(p, rock, 2);
+                BlockState wall = stratum(v, rock, x, y, z);
+                if (!dry && streak > 0.62 && y < top - 2) wall = (v.noise3(x / 3.0, y / 6.0, z / 3.0) > 0.1 ? Blocks.MOSS_BLOCK : Blocks.MOSSY_COBBLESTONE).defaultBlockState();
+                lv.setBlock(p, wall, 2);
                 // ivy: hangs in curtains where the seep lines run, and in loose strands elsewhere
                 if (side != null) {
                     double ivy = (streak > 0.2 ? 0.75 : 0.18) * green;

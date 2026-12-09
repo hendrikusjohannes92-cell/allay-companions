@@ -39,6 +39,17 @@ public class Config {
     public boolean generateGorges = true;
     /** New canyons get a gorge village: round huts in the walls above the river, joined by rope bridges, with a boat dock. */
     public boolean gorgeVillages = true;
+    /** New worlds only: about how far apart the canyons lie, in blocks (one per square of this size, 3000-14000).
+     *  A world that already has canyons keeps the spacing it was made with, so nothing explored ever moves. */
+    public int canyonSpacing = 7500;
+    /** New canyons take the rock of their land: white limestone in green country, red rock and sandstone in dry and hot
+     *  land, granite in the cold. Off: every new canyon is limestone. Canyons already planned never change. */
+    public boolean canyonVariety = false;
+    /** gorge villages: some cliff houses become a wooden building on a wooden terrace (off by default) */
+    public boolean terraceBuildings = false;
+    public double terraceShare = 0.4;
+    /** extra wooden structure templates (ids of other mods) for the terraces, beside our own designs */
+    public java.util.List<String> terraceTemplates = new java.util.ArrayList<>();
     /** Routine notes (warnings, "placed 3 torches", "I'm back") go to the action bar above the hotbar instead of chat. */
     public boolean quietMode = true;
     /** Longest errand (fetch from / bring to the chest room), in blocks along the fastest route. 0 = no limit. */

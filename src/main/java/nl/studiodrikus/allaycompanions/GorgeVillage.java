@@ -47,6 +47,7 @@ record GorgeVillage() implements Feature {
         final Set<Long> keep = new HashSet<>();                      // hut and bridge blocks: never overwritten by clearing
         final Set<Long> fillOnly = new HashSet<>();                  // the pier: only fills open space, never replaces rock
         String wood = "spruce";                                       // the village's wood, after the biome it stands in
+        boolean raisedBoxes;                                           // flower boxes on a fence post (villages with terraces: no step-up onto them)
         final Map<Long, Integer> walk = new HashMap<>();              // bridge walkway column -> highest deck block (kept open at the end)
         final List<BlockPos> villagers = new ArrayList<>();             // one villager per house, spawned with its chunk
         static long key(int x, int y, int z) { return BlockPos.asLong(x, y, z); }
@@ -116,6 +117,45 @@ record GorgeVillage() implements Feature {
     static Block trapdoor(String w) { return blk(w + "_trapdoor"); }
 
     /** The wood of a village, from the biome at its middle (vanilla and modded biomes, by name). Spruce where nothing fits. */
+    static String woodFor(Verdon v, Verdon.Massif m, net.minecraft.world.level.LevelReader bs, double x, double z) {
+        if (!m.gen13) return woodFor(v, bs, x, z);                    // canyons planned before 1.3: exactly as before
+        if (bs == null) return "spruce";
+        // since 1.3: the land's wood where its biomes name one; where they don't, each village takes a wood that suits
+        // its canyon, so villages differ from canyon to canyon
+        long h = Verdon.hash(v.seed, (long) Math.floor(m.cx), (long) Math.floor(m.cz));
+        double k = Verdon.rnd(h, 130);
+        String fallback = switch (m.rock) {
+            case Verdon.RED_ROCK, Verdon.SANDSTONE -> k < 0.55 ? "acacia" : k < 0.8 ? "jungle" : "oak";
+            case Verdon.GRANITE -> k < 0.55 ? "spruce" : k < 0.85 ? "dark_oak" : "birch";
+            default -> k < 0.35 ? "oak" : k < 0.55 ? "birch" : k < 0.75 ? "spruce" : k < 0.92 ? "dark_oak" : "cherry";
+        };
+        Map<String, Integer> votes = new HashMap<>();
+        for (int ring = 90; ring <= 210; ring += 60) for (int j = 0; j < 12; j++) {
+            double a = j * Math.PI / 6;
+            String n;
+            try {
+                n = bs.getUncachedNoiseBiome(net.minecraft.core.QuartPos.fromBlock((int) (x + Math.cos(a) * ring)), net.minecraft.core.QuartPos.fromBlock(v.sea + 60),
+                        net.minecraft.core.QuartPos.fromBlock((int) (z + Math.sin(a) * ring))).getRegisteredName();
+            } catch (Exception e) { continue; }
+            if (n.contains("verdon") || n.contains("river") || n.contains("ocean") || n.contains("beach")) continue;
+            String w = woodNamed(n);
+            if (w != null) votes.merge(w, 1, Integer::sum);
+        }
+        // a wood the land names clearly (a third of the points or more) wins; otherwise the canyon's own
+        return votes.entrySet().stream().filter(e -> e.getValue() >= 12).max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(fallback);
+    }
+    /** The wood a biome's name stands for, or null when it names none (1.3 and later). */
+    static String woodNamed(String n) {
+        if (n.contains("cherry") || n.contains("sakura") || n.contains("blossom")) return "cherry";
+        if (n.contains("mangrove") || n.contains("swamp") || n.contains("bayou")) return "mangrove";
+        if (n.contains("jungle") || n.contains("tropical") || n.contains("rainforest")) return "jungle";
+        if (n.contains("savanna") || n.contains("acacia") || n.contains("badlands") || n.contains("arid") || n.contains("mesa") || n.contains("desert") || n.contains("oasis")) return "acacia";
+        if (n.contains("dark_forest") || n.contains("pale")) return "dark_oak";
+        if (n.contains("birch")) return "birch";
+        if (n.contains("taiga") || n.contains("snow") || n.contains("spruce") || n.contains("frozen") || n.contains("glacial") || n.contains("ice")) return "spruce";
+        return null;
+    }
+
     static String woodFor(Verdon v, net.minecraft.world.level.LevelReader bs, double x, double z) {
         if (bs == null) return "spruce";
         // the canyon has a biome of its own: look at the land around it (rings of points), and take the most common wood there
@@ -212,7 +252,7 @@ record GorgeVillage() implements Feature {
         if (i < 0) return null;
         String pk = v.seed + ":" + (int) m.cx + ":" + (int) m.cz;
         Plan pl = PLANS.get(pk);
-        if (pl == null) { PLANS.putIfAbsent(pk, build(v, m, i, woodFor(v, bs, m.px[i], m.pz[i]))); pl = PLANS.get(pk); }   // deterministic, so a duplicate build is harmless
+        if (pl == null) { PLANS.putIfAbsent(pk, build(v, m, i, woodFor(v, m, bs, m.px[i], m.pz[i]))); pl = PLANS.get(pk); }   // deterministic, so a duplicate build is harmless
         return pl;
     }
 
@@ -230,6 +270,8 @@ record GorgeVillage() implements Feature {
         int firstSide = Verdon.rnd(h, 1) < 0.5 ? 1 : -1;
         int[][] bal = new int[along.length][];
         int[][] house = new int[along.length][];
+        String[] terr = Terraces.choose(h, along.length);   // some houses become terrace buildings (config terraceBuildings)
+        b.raisedBoxes = terr != null;
         for (int k = 0; k < along.length; k++) {
             int side = (k % 2 == 0) ? firstSide : -firstSide;
             double cx0 = m.px[i] + tx * along[k], cz0 = m.pz[i] + tz * along[k];
@@ -241,18 +283,23 @@ record GorgeVillage() implements Feature {
             int sx = Math.abs(wx) >= Math.abs(wz) ? (int) Math.signum(wx) : 0, sz = sx == 0 ? (int) Math.signum(wz) : 0;
             int ax = (int) Math.round(cx0 + wx * wall), az = (int) Math.round(cz0 + wz * wall);   // a point on the wall face
             house[k] = new int[]{ax, lvl[k] - 2, az, sx, sz};
-            bal[k] = cliffHouse(b, v, ax, lvl[k] - 2, az, sx, sz, h ^ k);
+            int[] tb = terr != null && terr[k] != null ? Terraces.terrace(b, v, ax, lvl[k] - 2, az, sx, sz, h ^ k, terr[k]) : null;
+            bal[k] = tb != null ? tb : cliffHouse(b, v, ax, lvl[k] - 2, az, sx, sz, h ^ k);
         }
         // bridges from veranda to veranda: each takes the pair of free spots on the two decks that lie closest together,
         // so two bridges never come in at the same place
         boolean[][] used = new boolean[along.length][4];
         for (int k = 0; k + 1 < along.length; k++) {
             int bi = 0, bj = 0; double bd = 1e18;
-            for (int si = 0; si < 4; si++) for (int sj = 0; sj < 4; sj++) {
-                if (used[k][si] || used[k + 1][sj]) continue;
-                double d = Math.hypot(bal[k][3 + 2 * si] - bal[k + 1][3 + 2 * sj], bal[k][4 + 2 * si] - bal[k + 1][4 + 2 * sj]);
-                if (d < bd) { bd = d; bi = si; bj = sj; }
-            }
+            // with terrace buildings the decks lie in other places: a pair that close would make the bridge too steep to walk
+            double minLen = b.raisedBoxes ? Math.abs(bal[k][1] - bal[k + 1][1]) / 0.28 : 0;
+            for (int pass = 0; pass < 2 && bd == 1e18; pass++)
+                for (int si = 0; si < 4; si++) for (int sj = 0; sj < 4; sj++) {
+                    if (used[k][si] || used[k + 1][sj]) continue;
+                    double d = Math.hypot(bal[k][3 + 2 * si] - bal[k + 1][3 + 2 * sj], bal[k][4 + 2 * si] - bal[k + 1][4 + 2 * sj]);
+                    if (pass == 0 && d < minLen) continue;
+                    if (d < bd) { bd = d; bi = si; bj = sj; }
+                }
             used[k][bi] = true; used[k + 1][bj] = true;
             bridge(b, v, bal[k][3 + 2 * bi], bal[k][1], bal[k][4 + 2 * bi], bal[k + 1][3 + 2 * bj], bal[k + 1][1], bal[k + 1][4 + 2 * bj]);
         }
@@ -386,7 +433,11 @@ record GorgeVillage() implements Feature {
         }
         // flower boxes along the balcony rail
         // flower boxes set into the railing (never on the deck, where you would have to climb over them)
-        for (int[] ac : new int[][]{{-4, -10}, {4, -10}, {-5, -6}, {5, -6}}) { int[] p = at.apply(ac[0], ac[1]); b.set(p[0], y0 + 1, p[1], VerdonGorge.leaves(Blocks.FLOWERING_AZALEA_LEAVES), true); }
+        for (int[] ac : new int[][]{{-4, -10}, {4, -10}, {-5, -6}, {5, -6}}) {
+            int[] p = at.apply(ac[0], ac[1]);
+            if (b.raisedBoxes) { b.set(p[0], y0 + 1, p[1], w[4].defaultBlockState(), true); b.set(p[0], y0 + 2, p[1], VerdonGorge.leaves(Blocks.FLOWERING_AZALEA_LEAVES), true); }
+            else b.set(p[0], y0 + 1, p[1], VerdonGorge.leaves(Blocks.FLOWERING_AZALEA_LEAVES), true);
+        }
         // diagonal log struts under the overhang: from the balcony edge down and back into the cliff, never down to the water
         for (int a : new int[]{-5, 0, 5}) for (int t = 0; t <= 12; t++) {
             int[] p = at.apply(a, -10 + t);
@@ -475,7 +526,8 @@ record GorgeVillage() implements Feature {
         double dx = cx - ax, dz = cz - az, len = Math.hypot(dx, dz);
         double ux = dx / len, uz = dz / len, px = -uz, pz = ux;
         // the sag, kept so shallow that the steepest bit (at the ends) still climbs at most half a block per block
-        double sag = Math.max(0, Math.min(Math.min(4, len / 10.0), (0.45 * len - Math.abs(cy - ay)) / 4.0));
+        // (villages with terrace buildings: gentler still, as their bridges often run on the diagonal, where a step is longer)
+        double sag = Math.max(0, Math.min(Math.min(4, len / 10.0), ((b.raisedBoxes ? 0.3 : 0.45) * len - Math.abs(cy - ay)) / 4.0));
         int steps = (int) Math.ceil(len * 3);
         var SLAB = net.minecraft.world.level.block.SlabBlock.TYPE;
         var TOP = net.minecraft.world.level.block.state.properties.SlabType.TOP; var BOTTOM = net.minecraft.world.level.block.state.properties.SlabType.BOTTOM;
@@ -655,12 +707,12 @@ record GorgeVillage() implements Feature {
             var path = walker.getNavigation().createPath(bpos, 1);
             if (path == null) out[0].add("house " + (k + 1) + " -> " + (k + 2) + ": no path (from " + walker.blockPosition().toShortString() + ", on ground " + walker.onGround() + ")");
             else {
-                double prev = Double.NaN;
+                double prev = Double.NaN; BlockPos pq = null;
                 for (int i = 0; i < path.getNodeCount(); i++) {
                     BlockPos q = path.getNode(i).asBlockPos();
                     double hh = floorAt(lv, q);
-                    if (!Double.isNaN(prev) && hh - prev > 0.6) out[1].add(q.toShortString() + " [" + around(lv, q) + "]");
-                    prev = hh;
+                    if (!Double.isNaN(prev) && hh - prev > 0.6) out[1].add(q.toShortString() + " [" + around(lv, q) + "] from " + pq.toShortString() + " [" + around(lv, pq) + "] " + prev + " -> " + hh);
+                    prev = hh; pq = q;
                 }
                 if (!path.canReach()) {
                     BlockPos e = path.getEndNode().asBlockPos();
