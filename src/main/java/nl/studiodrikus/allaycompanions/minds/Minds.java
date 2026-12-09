@@ -609,17 +609,22 @@ public final class Minds {
                 boolean los = Boolean.TRUE.equals(wm.get("self.has_los"));
                 if (los && d >= min && d <= max && m.getY() >= t.getY() + up - 2) return act(m, md, "vanilla", p, wm);
                 Vec3 best = null; double bs = -1e9;
-                for (int k = 0; k < 36; k++) {
-                    double a = Math.PI * 2 * (k % 12) / 12, r = (min + max) / 2 + (k / 12 == 1 ? -2 : k / 12 == 2 ? 2 : 0);
-                    Vec3 c = new Vec3(t.getX() + Math.cos(a) * r, t.getY() + up + (k / 12) * 1.5, t.getZ() + Math.sin(a) * r);
+                double[] lifts = {up, up - 3, 2, 0};                               // high first; under a low ceiling it settles for lower
+                for (int k = 0; k < 36 * lifts.length; k++) {
+                    int ring = (k / 12) % 3, lv = k / 36;
+                    if (lifts[lv] < 0) continue;
+                    double a = Math.PI * 2 * (k % 12) / 12, r = (min + max) / 2 + (ring == 1 ? -2 : ring == 2 ? 2 : 0);
+                    Vec3 c = new Vec3(t.getX() + Math.cos(a) * r, t.getY() + lifts[lv] + (lv == 0 ? ring * 1.5 : 0), t.getZ() + Math.sin(a) * r);
                     BlockPos cb = BlockPos.containing(c);
                     boolean room = true;
                     if (m.getBbWidth() > 1.5) room = m.level().noCollision(m.getBoundingBox().move(c.subtract(m.position())));   // a ghast: its whole body
                     else for (int i = 0; i <= Math.ceil(m.getBbHeight()); i++) if (!m.level().getBlockState(cb.above(i)).getCollisionShape(m.level(), cb.above(i)).isEmpty()) { room = false; break; }
                     if (!room) continue;
                     boolean clear = m.level().clip(new ClipContext(c.add(0, m.getBbHeight() / 2, 0), t.getEyePosition(), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, m)).getType() == HitResult.Type.MISS;
-                    double sc = (clear ? 100 : 0) - c.distanceTo(m.position());
-                    if (sc > bs) { bs = sc; best = c; }
+                    double sc = (clear ? 100 : 0) - lv * 5 - c.distanceTo(m.position());
+                    if (sc <= bs) continue;
+                    if (!flyable(m, c)) continue;                                   // a spot it cannot fly to in a straight line is no spot (a ghast would push into the ceiling)
+                    bs = sc; best = c;
                 }
                 if (best == null) return act(m, md, "vanilla", p, wm);
                 md.order = new Order(Order.Kind.MOVE, best, p.has("speed") ? p.get("speed").getAsDouble() : 1.0, tick + 20, t, "hover");
@@ -820,6 +825,16 @@ public final class Minds {
 
     /** The nearest place near p where the mob can stand (two blocks of air above solid ground), searching up and down. */
     /** Room to stand for this mob's height (a wither skeleton needs three blocks). */
+    /** a flier's straight flight to v: its whole body swept along the line hits nothing (what a ghast's own move control checks) */
+    static boolean flyable(Mob m, Vec3 v) {
+        Vec3 d = v.subtract(m.position());
+        int steps = Math.max(1, (int) Math.ceil(d.length() / Math.max(0.5, m.getBbWidth() / 2)));
+        net.minecraft.world.phys.AABB box = m.getBoundingBox();
+        Vec3 step = d.scale(1.0 / steps);
+        for (int i = 0; i < steps; i++) { box = box.move(step); if (!m.level().noCollision(m, box)) return false; }
+        return true;
+    }
+
     static boolean fits(Mob m, Vec3 v) {
         BlockPos b = BlockPos.containing(v);
         for (int i = 0; i < Math.ceil(m.getBbHeight()); i++) {
