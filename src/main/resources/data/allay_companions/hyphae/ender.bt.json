@@ -1,0 +1,66 @@
+{
+  "type": "selector",
+  "name": "enderman: when you face it or draw a bow, it is behind you",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known (or not angry): be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight: go where you last saw it",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.search"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach: strike",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 2.5"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "a bow drawn, or you face it from afar: behind you",
+      "children": [
+        {
+          "type": "condition",
+          "check": "self.blink_ready && target.dist > 4 && (target.bow || target.facing_me)"
+        },
+        {
+          "type": "action",
+          "topic": "blink"
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}

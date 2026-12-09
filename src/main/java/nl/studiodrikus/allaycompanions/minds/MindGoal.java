@@ -43,6 +43,19 @@ public final class MindGoal extends Goal {
         if (look != null && look.isAlive()) mob.getLookControl().setLookAt(look, 30f, 30f);
         if (o.kind == Minds.Order.Kind.HOLD) { mob.getNavigation().stop(); return; }
         if (o.pos == null) return;
+        if (mob instanceof net.minecraft.world.entity.monster.cubemob.Slime && mob.getMoveControl() instanceof nl.studiodrikus.allaycompanions.mixin.CubeMoveInvoker cube) {   // slimes hop: point them the right way
+            cube.allayCompanions$setDirection((float) Math.toDegrees(Math.atan2(-(o.pos.x - mob.getX()), o.pos.z - mob.getZ())), true);
+            cube.allayCompanions$setWantedMovement(1.0);
+            return;
+        }
+        if (Minds.flier(mob)) {                                    // fliers steer straight through the air
+            mob.getMoveControl().setWantedPosition(o.pos.x, o.pos.y, o.pos.z, o.speed);
+            if (mob instanceof net.minecraft.world.entity.monster.Blaze && o.pos.y > mob.getY() + 0.5) {     // a blaze rises on its own heat
+                var dm = mob.getDeltaMovement();
+                mob.setDeltaMovement(dm.x, Math.max(dm.y, 0.15), dm.z);
+            }
+            return;
+        }
         // a new path when the goal moved, the path ran out, or every second (the target walks around)
         if (--repath <= 0 || pathedTo == null || pathedTo.distanceToSqr(o.pos) > 2.25 || mob.getNavigation().isDone()) {
             repath = 20;

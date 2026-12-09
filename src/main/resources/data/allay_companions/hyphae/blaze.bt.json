@@ -1,0 +1,50 @@
+{
+  "type": "selector",
+  "name": "blaze: high, at range, always a clear line of fire",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known: be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "too close or no clear line: float to a better spot",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible || target.dist < 6"
+        },
+        {
+          "type": "action",
+          "topic": "move.hover",
+          "payload": {
+            "min": 8,
+            "max": 13,
+            "up": 4,
+            "speed": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "move.hover",
+      "payload": {
+        "min": 8,
+        "max": 13,
+        "up": 4,
+        "speed": 1.0
+      }
+    }
+  ]
+}

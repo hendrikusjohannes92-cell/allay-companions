@@ -40,7 +40,7 @@ public class SelfTest {
     private final MinecraftServer server;
     private final ServerLevel level;
     private final FakePlayer fp, fp2, fp3;
-    private String witherMode; private final java.util.List<String> witherActs = new java.util.ArrayList<>();
+    private String witherMode; private int chargesBefore; private final java.util.List<net.minecraft.world.level.block.state.BlockState> pillarWas = new java.util.ArrayList<>(); private final java.util.List<String> netherActs = new java.util.ArrayList<>(); private double netherMin; private final java.util.List<String> witherActs = new java.util.ArrayList<>();
     static final UUID U3 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000003");
     private BlockPos ax; private long arenaHash; private final Map<BlockPos, net.minecraft.world.level.block.state.BlockState> arenaSnap = new HashMap<>(); private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private Vec3 hutBack; private boolean creeperGo, duelCfg;
     <T extends Entity> java.util.List<T> arena(Class<T> cls) {
@@ -255,7 +255,7 @@ public class SelfTest {
 
     void check(String what, boolean ok, String detail) {
         if (ok) pass++; else fail++;
-        recent.add((ok ? "✔ " : "✘ ") + what);
+        recent.add((ok ? "âœ” " : "âœ˜ ") + what);
         log((ok ? "PASS  " : "FAIL  ") + section + what + (detail == null || detail.isEmpty() ? "" : "  (" + detail + ")"));
     }
 
@@ -2330,6 +2330,169 @@ public class SelfTest {
             check("at three hearts or less Pip shoots the monster that is after you", c.companion(fp).isEmpty() || hit, z == null ? "-" : String.format(Locale.ROOT, "%.1f/%.1f hp, target %s", z.getHealth(), z.getMaxHealth(), z.getTarget()));
             fp.setHealth(fp.getMaxHealth());
             clearArena();
+            return 0;
+        });
+
+        // ---- the Nether: piglins, brutes, hoglins, blazes, ghasts, zombified piglins
+        add("nether: piglin crossbow", c -> {
+            clearArena(); c.setMode(fp, "stay");
+            c.run(String.format(Locale.ROOT, "summon minecraft:piglin %.1f %d %.1f {IsImmuneToZombification:1b,equipment:{mainhand:{id:\"minecraft:crossbow\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 3.5));
+            for (Mob m : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(m, fp);
+            return 140;
+        });
+        add("piglin range?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 0 : m.distanceTo(fp);
+            check("a piglin with a crossbow keeps its range", d >= 6 && d <= 17, String.format(Locale.ROOT, "%.1f blocks, kind %s, last %s", d, m == null ? "-" : nl.studiodrikus.allaycompanions.minds.Minds.kindName(m), m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:piglin_brute %.1f %d %.1f {IsImmuneToZombification:1b,equipment:{mainhand:{id:\"minecraft:golden_axe\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 8.5));
+            for (Mob b : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(b, fp);
+            return 100;
+        });
+        add("brute in?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 99 : m.distanceTo(fp);
+            check("a piglin brute comes straight for you", d <= 3.0, String.format(Locale.ROOT, "%.1f blocks, last %s", d, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:hoglin %.1f %d %.1f {IsImmuneToZombification:1b,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 10.5));
+            for (Mob h : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(h, fp);
+            netherActs.clear(); netherMin = 99;
+            return 1;
+        });
+        for (int i = 0; i < 12; i++) add("hoglin " + i, c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            if (m != null) { netherMin = Math.min(netherMin, m.distanceTo(fp)); var md = c.minds.mind(m); if (md != null) netherActs.add(md.lastAct); }
+            return 10;
+        });
+        add("hoglin charges?", c -> {
+            check("a hoglin charges in", netherActs.contains("lunge") && netherMin <= 3.0, String.format(Locale.ROOT, "closest %.1f, %s", netherMin, String.join(",", netherActs)));
+            check("and steps back after its blow, to charge again", netherActs.contains("move.backstep"), String.join(",", netherActs));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:blaze %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 3.5));
+            for (Mob b : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(b, fp);
+            return 140;
+        });
+        add("blaze up?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 0 : m.distanceTo(fp), dy = m == null ? 0 : m.getY() - fp.getY();
+            check("a blaze floats off to range, above you", d >= 6 && d <= 18 && dy >= 1.0, String.format(Locale.ROOT, "%.1f blocks, %.1f up, last %s", d, dy, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:ghast %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 8.5));
+            for (Mob g : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(g, fp);
+            return 300;
+        });
+        add("ghast far?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 0 : m.distanceTo(fp);
+            check("a ghast keeps its distance", d >= 11, String.format(Locale.ROOT, "%.1f blocks, last %s", d, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombified_piglin %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:golden_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 9.5));
+            return 80;
+        });
+        add("zpig calm?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 0 : m.distanceTo(fp);
+            check("a zombified piglin you left alone stays calm", m != null && nl.studiodrikus.allaycompanions.minds.Minds.target(m) == null && d > 5, String.format(Locale.ROOT, "%.1f blocks, target %s", d, m == null ? "-" : nl.studiodrikus.allaycompanions.minds.Minds.target(m)));
+            if (m != null) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(m, fp);
+            return 100;
+        });
+        add("zpig angry?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = m == null ? 99 : m.distanceTo(fp);
+            check("an angry one comes for you", d <= 3.0, String.format(Locale.ROOT, "%.1f blocks, last %s", d, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            clearArena(); c.setMode(fp, witherMode == null ? "follow" : witherMode);
+            return 0;
+        });
+
+        // ---- the End, the bosses, and the rest
+        add("end: enderman", c -> {
+            clearArena(); c.setMode(fp, "stay");
+            fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5); fp.setYRot(0); fp.setYHeadRot(0); fp.setXRot(0);   // facing it
+            c.run(String.format(Locale.ROOT, "summon minecraft:enderman %.1f %.1f %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 0.0, ax.getZ() + 8.5));
+            for (Mob m : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(m, fp);
+            netherActs.clear();
+            return 1;
+        });
+        for (int i = 0; i < 8; i++) add("enderman " + i, c -> {
+            fp.setYRot(0); fp.setYHeadRot(0);
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            var md = m == null ? null : c.minds.mind(m); if (md != null) netherActs.add(md.lastAct);
+            return 8;
+        });
+        add("ender blinked?", c -> {
+            check("an enderman you face is suddenly behind you", netherActs.contains("blink"), String.join(",", netherActs));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:shulker %.1f %.1f %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 0.0, ax.getZ() + 6.5));
+            for (Mob m : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(m, fp);
+            fp.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOW));
+            fp.startUsingItem(InteractionHand.MAIN_HAND);
+            return 12;
+        });
+        add("shulker shut?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            var md = m == null ? null : c.minds.mind(m);
+            check("a shulker shuts its shell while you draw a bow at it", md != null && "shulker:shuts".equals(md.lastAct), md == null ? "-" : md.lastAct);
+            fp.stopUsingItem(); fp.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:phantom %.1f %.1f %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 10.0, ax.getZ() + 6.5));
+            for (Mob mm : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(mm, fp);
+            return 10;
+        });
+        add("phantom watched?", c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            if (m != null) { fp.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, m.position()); }
+            boolean w1 = m instanceof net.minecraft.world.entity.monster.Phantom ph && nl.studiodrikus.allaycompanions.minds.Minds.watched(ph);
+            fp.setYRot(180); fp.setYHeadRot(180); fp.setXRot(0);
+            boolean w2 = m instanceof net.minecraft.world.entity.monster.Phantom ph2 && nl.studiodrikus.allaycompanions.minds.Minds.watched(ph2);
+            check("a phantom you look at waits; look away and it may dive", w1 && !w2, w1 + " / " + w2);
+            clearArena(); fp.setYRot(0);
+            c.run(String.format(Locale.ROOT, "summon minecraft:slime %.1f %.1f %.1f {Size:1,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + -1.5, ax.getY() + 0.0, ax.getZ() + 8.5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:slime %.1f %.1f %.1f {Size:1,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 0.0, ax.getZ() + 9.5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:slime %.1f %.1f %.1f {Size:1,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 2.5, ax.getY() + 0.0, ax.getZ() + 8.5));
+            for (Mob mm : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(mm, fp);
+            return 200;
+        });
+        add("slimes ring?", c -> {
+            List<Mob> sl = arena(Mob.class);
+            long near = sl.stream().filter(m -> m.distanceTo(fp) < 3.5).count();
+            double lo = 9, hi = -9;
+            for (Mob m : sl) { double a = Math.atan2(m.getZ() - fp.getZ(), m.getX() - fp.getX()); lo = Math.min(lo, a); hi = Math.max(hi, a); }
+            StringBuilder sa = new StringBuilder();
+            for (Mob m : sl) { var md = c.minds.mind(m); sa.append(md == null ? "-" : md.lastAct).append(' '); }
+            check("slimes come at you from more than one side", near >= 1 && Math.toDegrees(hi - lo) >= 60, String.format(Locale.ROOT, "%d close, spread %.0f deg, %s", near, Math.toDegrees(hi - lo), sa));
+            clearArena();
+            c.run(String.format(Locale.ROOT, "summon minecraft:vex %.1f %.1f %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 1.0, ax.getZ() + 8.5));
+            for (Mob m : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(m, fp);
+            netherActs.clear();
+            return 1;
+        });
+        for (int i = 0; i < 8; i++) add("vex " + i, c -> {
+            Mob m = arena(Mob.class).stream().findFirst().orElse(null);
+            var md = m == null ? null : c.minds.mind(m); if (md != null) netherActs.add(md.lastAct);
+            return 8;
+        });
+        add("vex behind?", c -> {
+            check("a vex goes round to your back", netherActs.contains("move.flank"), String.join(",", netherActs));
+            clearArena();
+            fp.setHealth(6f);
+            pillarWas.clear();
+            for (int i = 0; i <= 19; i++) pillarWas.add(level.getBlockState(ax.above(i)));                 // put back exactly what was there
+            c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", ax.getX(), ax.getY(), ax.getZ(), ax.getX(), ax.getY() + 19, ax.getZ()));
+            fp.teleportTo(ax.getX() + .5, ax.getY() + 20, ax.getZ() + .5);                   // on a pillar
+            chargesBefore = c.minds.dragonCharges;
+            c.run(String.format(Locale.ROOT, "summon minecraft:wither %.1f %.1f %.1f {NoAI:1b,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 0.0, ax.getZ() + 10.5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:ender_dragon %.1f %.1f %.1f {NoAI:1b,Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY() + 30.0, ax.getZ() + .5));
+            return 60;
+        });
+        add("bosses?", c -> {
+            var w = arena(net.minecraft.world.entity.boss.wither.WitherBoss.class).stream().findFirst().orElse(null);
+            var d = arena(net.minecraft.world.entity.boss.enderdragon.EnderDragon.class).stream().findFirst().orElse(null);
+            check("the wither's side heads go for the weakest player", w != null && w.getAlternativeTarget(1) == fp.getId(), w == null ? "-" : w.getAlternativeTarget(1) + " vs " + fp.getId() + ", " + (c.minds.mind(w) == null ? "no mind" : c.minds.mind(w).lastAct));
+            check("the dragon charges a player towering up", d != null && c.minds.dragonCharges > chargesBefore, d == null ? "-" : d.getPhaseManager().getCurrentPhase().getPhase() + ", " + (c.minds.mind(d) == null ? "no mind" : c.minds.mind(d).lastAct));
+            fp.setHealth(fp.getMaxHealth());
+            for (int i = 0; i < pillarWas.size(); i++) level.setBlock(ax.above(i), pillarWas.get(i), 3);
+            fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5);
+            clearArena(); c.setMode(fp, witherMode == null ? "follow" : witherMode);
             return 0;
         });
         // skeletons keep their distance

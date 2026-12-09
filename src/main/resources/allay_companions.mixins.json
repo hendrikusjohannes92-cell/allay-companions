@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "nl.studiodrikus.allaycompanions.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["RandomStateMixin", "NoiseChunkAccessor", "NoiseBasedChunkGeneratorMixin", "MobAccessor", "EntityPortalMixin"],
+  "mixins": ["RandomStateMixin", "NoiseChunkAccessor", "NoiseBasedChunkGeneratorMixin", "MobAccessor", "EntityPortalMixin", "MoveToTargetSinkMixin", "ShulkerInvoker", "PhantomSweepMixin", "CubeMoveInvoker"],
   "injectors": { "defaultRequire": 1 }
 }

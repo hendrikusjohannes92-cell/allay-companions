@@ -1,0 +1,55 @@
+{
+  "type": "selector",
+  "name": "vex: from behind",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known (or not angry): be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 1.8"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in front of you: round to your back first",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.behind_me && target.dist < 12"
+        },
+        {
+          "type": "action",
+          "topic": "move.flank",
+          "payload": {
+            "dist": 1.6
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}

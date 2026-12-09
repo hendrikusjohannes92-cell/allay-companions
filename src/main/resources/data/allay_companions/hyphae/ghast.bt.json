@@ -1,0 +1,30 @@
+{
+  "type": "selector",
+  "name": "ghast: far, high, in sight",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known: be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "move.hover",
+      "payload": {
+        "min": 16,
+        "max": 26,
+        "up": 7,
+        "speed": 1.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "type": "selector",
+  "name": "guardian: a clear line through the water for the beam",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known (or not angry): be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "no clear line, or too close to charge the beam: swim to a better spot",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible || target.dist < 5"
+        },
+        {
+          "type": "action",
+          "topic": "move.swimsight",
+          "payload": {
+            "min": 7,
+            "max": 12
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "vanilla"
+    }
+  ]
+}

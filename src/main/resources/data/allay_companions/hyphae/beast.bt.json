@@ -1,0 +1,117 @@
+{
+  "type": "selector",
+  "name": "beast: hoglins and zoglins, a charge, a blow, a step back, again",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known: be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "something it fears (warped fungus, a portal): let the vanilla fear win",
+      "children": [
+        {
+          "type": "condition",
+          "check": "self.avoiding"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight: go where you last saw or heard them",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.visible"
+        },
+        {
+          "type": "action",
+          "topic": "move.search"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "just struck home: a few steps back, then again",
+      "children": [
+        {
+          "type": "condition",
+          "check": "self.just_struck && target.dist < 3.5"
+        },
+        {
+          "type": "action",
+          "topic": "move.backstep",
+          "payload": {
+            "dist": 3.5
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach: gore",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 2.6"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "with others: close the ring",
+      "children": [
+        {
+          "type": "condition",
+          "check": "squad.mission == \"surround\" && squad.size >= 2"
+        },
+        {
+          "type": "action",
+          "topic": "move.surround",
+          "payload": {
+            "radius": 3.4
+          }
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "close: charge",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 8"
+        },
+        {
+          "type": "action",
+          "topic": "lunge",
+          "payload": {
+            "speed": 1.5
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}

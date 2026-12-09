@@ -56,6 +56,7 @@ So the grind stays fair, the rest of the world got smarter too (**Byxin Minds**)
 - **Villagers look after each other**: hurt one and they flee together while the golem comes.
 - **Raids come as an army.** They gather, take on the golem first, hold a line of crossbows and keep their casters safe behind.
 - **Herds remember**: strike one cow and they all run.
+- **Every hostile mob thinks for itself**, in the Nether and the End too: piglins, hoglins, blazes, ghasts, endermen, shulkers, phantoms, slimes, vexes, and even the bosses. We won't spoil how.
 - **Iron golems are real guardians**: stronger, smarter about which raider to take first, and never lured away from their village. A golem only turns on you if you hurt a villager or the golem itself. **Iron farms still work**: in lava a golem goes down in seconds and drops its iron as usual.
 
 Monsters have fair senses (sight, sound and scent), and **mobs never break or place blocks.**

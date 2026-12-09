@@ -1,0 +1,55 @@
+{
+  "type": "selector",
+  "name": "slimes and magma cubes: from all sides",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known (or not angry): be a normal mob",
+      "children": [
+        {
+          "type": "condition",
+          "check": "!target.known"
+        },
+        {
+          "type": "action",
+          "topic": "vanilla"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist < 2.2"
+        },
+        {
+          "type": "action",
+          "topic": "engage"
+        }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "from its own side, then in",
+      "children": [
+        {
+          "type": "condition",
+          "check": "target.dist > 2.6"
+        },
+        {
+          "type": "action",
+          "topic": "move.side",
+          "payload": {
+            "dist": 2.4
+          }
+        }
+      ]
+    },
+    {
+      "type": "action",
+      "topic": "engage"
+    }
+  ]
+}
