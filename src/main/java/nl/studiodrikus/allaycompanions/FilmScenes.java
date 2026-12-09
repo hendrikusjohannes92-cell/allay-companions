@@ -35,23 +35,34 @@ final class FilmScenes {
     /** The ground under a spot (scenes play in the real landscape, not only on the flat arena). */
     int sy(double x, double z) {
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        if (lv.dimensionType().hasCeiling() && ax != null) {          // the Nether: the heightmap is the roof, so look near the scene's own floor
+            int y = ax.getY() + 4;
+            while (y > ax.getY() - 10 && !(lv.getBlockState(new BlockPos(bx, y - 1, bz)).isSolid() && lv.getBlockState(new BlockPos(bx, y, bz)).isAir())) y--;
+            return y;
+        }
         int y = lv.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
         while (y > lv.getMinY() + 1 && !lv.getBlockState(new BlockPos(bx, y - 1, bz)).isSolid()) y--;   // through grass and logs' tops
         return y;
     }
     /** A natural place for the scenes: no levelling, no walls; the mobs play in the landscape as it is. */
-    String place(ServerLevel level, int x, int z) {
+    String place(ServerLevel level, int x, int z) { return place(level, x, z, null); }
+    String place(ServerLevel level, int x, int z, Integer floor) {
         lv = level;
         cmd("forceload add %d %d %d %d", x - 48, z - 48, x + 48, z + 48);
         for (int cx = (x - 48) >> 4; cx <= (x + 48) >> 4; cx++) for (int cz = (z - 48) >> 4; cz <= (z + 48) >> 4; cz++) level.getChunk(cx, cz);
         clear();
-        ax = new BlockPos(x, sy(x + .5, z + .5), z);
+        ax = floor != null ? new BlockPos(x, floor, z) : new BlockPos(x, sy(x + .5, z + .5), z);
         hero(x + .5, ax.getY(), z + .5, 180f);
         return "place at " + x + " " + ax.getY() + " " + z;
     }
     FilmScenes(Companions c) { this.c = c; }
 
-    String cmd(String f, Object... a) { return c.run(String.format(Locale.ROOT, f, a)); }
+    /** Runs in the scene's own dimension (a bare command would land in the overworld: a second hero, mobs in the wrong world). */
+    String cmd(String f, Object... a) {
+        String line = String.format(Locale.ROOT, f, a);
+        if (lv != null && lv.dimension() != net.minecraft.world.level.Level.OVERWORLD) line = "execute in " + lv.dimension().identifier() + " run " + line;
+        return c.run(line);
+    }
 
     /** Level a meadow for the arena at x y z (grass on top, invisible barrier walls) and put the hero in the middle. */
     String arena(ServerLevel level, int x, int y, int z) {
@@ -111,7 +122,10 @@ final class FilmScenes {
         if (lv == null || ax == null) return;
         for (Entity e : lv.getEntitiesOfClass(Entity.class, new AABB(ax).inflate(40), e -> e.entityTags().contains(TAG) && !e.entityTags().contains(TAG + "_hero"))) e.discard();
         for (Entity e : lv.getEntitiesOfClass(net.minecraft.world.entity.projectile.Projectile.class, new AABB(ax).inflate(40), e -> true)) e.discard();
+        for (Entity e : lv.getEntitiesOfClass(Entity.class, new AABB(ax).inflate(40), e -> e.entityTags().contains(TAG + "_pip")
+                || e instanceof net.minecraft.world.entity.ExperienceOrb || e instanceof net.minecraft.world.entity.item.ItemEntity)) e.discard();   // no Pip, orbs or bones from an earlier take
     }
+    static final String BOW = "equipment:{head:{id:\"minecraft:leather_helmet\",count:1},mainhand:{id:\"minecraft:bow\",count:1}}";
     static final String HELMET = "equipment:{head:{id:\"minecraft:leather_helmet\",count:1}}";   // no burning in the daylight shots
 
     void endLairFight() {
@@ -123,13 +137,18 @@ final class FilmScenes {
         if (s.wizard != null) c.quest.endFight(l, s, false);
     }
 
+    float face = 180f;                                // where the hero looks in the withers scene (along a fortress bridge)
+    String scene(String name, float face) { this.face = face; return scene(name); }
     String scene(String name) {
         endLairFight();
         if (ax == null) return "no arena yet (/allaycompanions film arena x y z)";
         int x = ax.getX(), y = ax.getY(), z = ax.getZ();
         clear();
         hero(x + .5, sy(x + .5, z + .5), z + .5, 180f);
-        hunt = name.equals("zombies") || name.equals("skeletons") || name.equals("creeper");
+        pipGuard = false;
+        // exactly one hero in the shot: no mannequin or stand from an earlier take next to it
+        for (Entity e : lv.getEntitiesOfClass(Entity.class, new AABB(ax).inflate(80), e -> e.entityTags().contains(TAG + "_hero") && e != mannequin())) e.discard();
+        hunt = name.equals("zombies") || name.equals("skeletons") || name.equals("creeper") || name.equals("withers");
         fight = hunt; dodgeOnly = name.equals("creeper");
         switch (name) {
             case "zombies" -> {          // a squad: tanks in front, flankers around, then the ring closes
@@ -138,8 +157,24 @@ final class FilmScenes {
                 later(30, () -> { var sq = c.minds.squads.get(HERO); if (sq != null) { sq.mission = "surround"; sq.missionSince = c.minds.now(); } });
             }
             case "skeletons" -> {        // they keep their range and spread out for a clear shot
-                for (int i = 0; i < 3; i++) cmd("summon minecraft:skeleton %.1f %d %.1f {Tags:[\"%s\"],PersistenceRequired:1b,%s}", x + .5 + (i - 1) * 3, sy(x + .5 + (i - 1) * 3, z + 3.5), z + 3.5, TAG, HELMET);
+                for (int i = 0; i < 3; i++) cmd("summon minecraft:skeleton %.1f %d %.1f {Tags:[\"%s\"],PersistenceRequired:1b,%s}", x + .5 + (i - 1) * 3, sy(x + .5 + (i - 1) * 3, z + 3.5), z + 3.5, TAG, BOW);
                 for (Mob m : mobs()) m.setTarget(hero);
+            }
+            case "withers" -> {          // fortress guards: one sees the hero, the others come, swords first
+                look(face);
+                double fx = -Math.sin(Math.toRadians(face)), fz = Math.cos(Math.toRadians(face)), sx = -fz, sz = fx;
+                for (int i = 0; i < 3; i++) {
+                    double d = 8 + i * 2.0, wx = x + .5 + fx * d + sx * (i - 1) * 1.4, wz = z + .5 + fz * d + sz * (i - 1) * 1.4;
+                    cmd("summon minecraft:wither_skeleton %.1f %d %.1f {Tags:[\"%s\"],PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}},active_effects:[{id:\"minecraft:resistance\",amplifier:3b,duration:6000,show_particles:0b}],attributes:[{id:\"minecraft:knockback_resistance\",base:1.0d}]}", wx, sy(wx, wz), wz, TAG);   // no flying off the bridge with every hit
+                }
+                mobs().stream().min(java.util.Comparator.comparingDouble(m -> m.distanceToSqr(hero))).ifPresent(m -> m.setTarget(hero));
+                // Pip at the hero's shoulder, bow in hand
+                double px = hero.getX() + 1.2, pz = hero.getZ() + .4;
+                cmd("summon minecraft:allay %.2f %.2f %.2f {Tags:[\"%s_pip\"],NoAI:1b,NoGravity:1b,Invulnerable:1b,PersistenceRequired:1b,CustomNameVisible:1b,CustomName:{text:\"Pip\",color:\"aqua\",bold:1b},equipment:{mainhand:{id:\"minecraft:bow\",count:1}}}", px, hero.getY() + 1.9, pz, TAG);
+                later(2, () -> {                                   // the summon lands a tick later
+                    pip = lv.getEntitiesOfClass(net.minecraft.world.entity.animal.allay.Allay.class, hero.getBoundingBox().inflate(8), e -> e.entityTags().contains(TAG + "_pip")).stream().findFirst().orElse(null);
+                    pipT = t; pipGuard = true;
+                });
             }
             case "creeper" -> {          // patient while you watch it, it goes when you look away
                 look(180f);
@@ -436,6 +471,25 @@ final class FilmScenes {
             cmd("summon minecraft:item %.2f %d %.2f {Item:{id:\"%s\",count:%d},PickupDelay:32767,Tags:[\"%s\"]}", ix, sy(ix, iz), iz, items[i], i == 2 ? 12 : 3, TAG);
         }
     }
+    void guardTick() {
+        int ct = t - pipT;
+        Vec3 sh = shoulder();
+        Mob foe = mobs().stream().filter(m -> m instanceof net.minecraft.world.entity.monster.Monster && m.distanceTo(hero) < 18 && pip.hasLineOfSight(m))
+                .min(java.util.Comparator.comparingDouble(m -> m.distanceToSqr(hero))).orElse(null);
+        pipFly(sh.x, sh.y + .3, sh.z, .15);
+        if (foe == null) return;
+        pip.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, foe.getEyePosition());
+        if (ct % 18 != 0) return;
+        double sx = pip.getX(), sy = pip.getY() + .5, sz = pip.getZ();
+        double dx = foe.getX() - sx, dy = foe.getY() + foe.getBbHeight() * .6 - sy, dz = foe.getZ() - sz, dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < .5) return;
+        dy += 0.5 * 0.05 * (dist / 2.0) * (dist / 2.0);
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        int[] u = net.minecraft.core.UUIDUtil.uuidToIntArray(pip.getUUID());
+        cmd("summon minecraft:arrow %.2f %.2f %.2f {Motion:[%.3f,%.3f,%.3f],pickup:0b,damage:1.0d,Owner:[I;%d,%d,%d,%d],Tags:[\"%s\"]}",
+                sx + dx / dist * .9, sy + dy / dist * .9, sz + dz / dist * .9, dx / len * 2, dy / len * 2, dz / len * 2, u[0], u[1], u[2], u[3], TAG);
+        cmd("playsound minecraft:entity.skeleton.shoot neutral @a %.1f %.1f %.1f 0.7 1.6", sx, sy, sz);
+    }
     void pipSay(String text) {
         if (pip == null) return;
         pip.setCustomName(net.minecraft.network.chat.Component.literal("Pip").withStyle(net.minecraft.ChatFormatting.AQUA, net.minecraft.ChatFormatting.BOLD)
@@ -453,8 +507,10 @@ final class FilmScenes {
         double bx = Math.sin(r), bz = -Math.cos(r);                 // behind him
         return new Vec3(hero.getX() + rx * 1.1 + bx * .5, hero.getY() + 1.9, hero.getZ() + rz * 1.1 + bz * .5);
     }
+    boolean pipGuard;                                 // withers scene: Pip at your shoulder with its bow
     void pipTick() {
         if (pip == null || !pip.isAlive() || hero == null) return;
+        if (pipGuard) { guardTick(); return; }
         int ct = t - pipT;
         Vec3 sh = shoulder();
         net.minecraft.world.InteractionHand H = net.minecraft.world.InteractionHand.MAIN_HAND;

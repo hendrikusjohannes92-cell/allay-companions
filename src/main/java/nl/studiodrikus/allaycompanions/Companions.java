@@ -2208,7 +2208,7 @@ public class Companions {
     /** Shoots an arrow at the nearest monster close to the player (one per second), holding a bow while fighting. */
     /** Mobs it drew to itself (mob -> allay), kept on it while the fight lasts. */
     final Map<UUID, UUID> taunted = new HashMap<>();
-    final Map<UUID, Long> lastTauntSay = new HashMap<>();
+    final Map<UUID, Long> lastTauntSay = new HashMap<>(), lastRescueSay = new HashMap<>();
 
     /**
      * Self-defence only: it shoots monsters that are after IT, never the ones after you.
@@ -2225,6 +2225,18 @@ public class Companions {
         taunted.keySet().removeIf(id -> near.stream().noneMatch(m -> m.getUUID().equals(id)));
         boolean busy = near.stream().anyMatch(m -> m.getTarget() == a);
         long onPlayer = near.stream().filter(m -> m.getTarget() == p).count();
+        // a wither skeleton is too dangerous to leave to you alone: it draws the one it sees, even before it comes for you
+        Monster wither = busy ? null : near.stream().filter(m -> m instanceof net.minecraft.world.entity.monster.skeleton.WitherSkeleton
+                && (m.getTarget() == p || m.getTarget() == null) && a.hasLineOfSight(m)).min(Comparator.comparingDouble(m -> m.distanceToSqr(p))).orElse(null);
+        if (wither != null) {
+            wither.setTarget(a);
+            taunted.put(wither.getUUID(), a.getUUID());
+            if (System.currentTimeMillis() - lastTauntSay.getOrDefault(p.getUUID(), 0L) > 30_000) {
+                lastTauntSay.put(p.getUUID(), System.currentTimeMillis());
+                note(p, "A wither skeleton! Its blade withers you, so stay out of its reach. I'll keep it looking at me, hit it from behind!");
+            }
+            busy = true;
+        }
         if (!busy && onPlayer >= 2) {
             Monster pick = near.stream().filter(m -> m.getTarget() == p && !(m instanceof net.minecraft.world.entity.monster.Creeper) && a.hasLineOfSight(m))
                     .min(Comparator.comparingDouble(m -> m.distanceToSqr(a))).orElse(null);
@@ -2239,6 +2251,18 @@ public class Companions {
         }
         Monster target = near.stream().filter(m -> m.getTarget() == a && a.hasLineOfSight(m))
                 .min(Comparator.comparingDouble(m -> m.distanceToSqr(a))).orElse(null);
+        // three hearts or less: it fights for you too, the monster closest to you first
+        if (p.getHealth() <= 6f) {
+            Monster rescue = near.stream().filter(m -> m.getTarget() == p && a.hasLineOfSight(m))
+                    .min(Comparator.comparingDouble(m -> m.distanceToSqr(p))).orElse(null);
+            if (rescue != null) {
+                target = rescue;
+                if (System.currentTimeMillis() - lastRescueSay.getOrDefault(p.getUUID(), 0L) > 30_000) {
+                    lastRescueSay.put(p.getUUID(), System.currentTimeMillis());
+                    note(p, "You're badly hurt! I'm fighting with you now, get some health back!");
+                }
+            }
+        }
         ItemStack hand = a.getMainHandItem();
         if (target == null) {
             if (isPipBow(hand)) a.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);

@@ -1,0 +1,79 @@
+{
+  "type": "selector",
+  "name": "wither skeleton: a fortress guard with a sword, it never backs off",
+  "children": [
+    {
+      "type": "sequence",
+      "name": "nothing known: be a normal mob",
+      "children": [
+        { "type": "condition", "check": "!target.known" },
+        { "type": "action", "topic": "vanilla" }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "it sees an intruder: the whole fortress hears it (and it carries on)",
+      "children": [
+        { "type": "condition", "check": "target.visible && self.alarm_ready" },
+        { "type": "action", "topic": "alarm", "payload": { "radius": 24 } }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "lost sight: go where you last saw or heard them",
+      "children": [
+        { "type": "condition", "check": "!target.visible" },
+        { "type": "action", "topic": "move.search" }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "hiding in a tunnel too low for it: wait beside the way out, out of sight",
+      "children": [
+        { "type": "condition", "check": "target.low_ceiling && target.dist < 8" },
+        { "type": "action", "topic": "move.lurk", "payload": { "dist": 4.5 } }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "in reach: strike",
+      "children": [
+        { "type": "condition", "check": "target.dist < 2.3" },
+        { "type": "action", "topic": "engage" }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "a bow: come in zigzagging so the arrows miss",
+      "children": [
+        { "type": "condition", "check": "target.bow && target.dist > 4" },
+        { "type": "action", "topic": "move.weave" }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "a shield: come round the side",
+      "children": [
+        { "type": "condition", "check": "target.shield" },
+        { "type": "action", "topic": "move.flank", "payload": { "dist": 2.5 } }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "close: the last blocks at a run",
+      "children": [
+        { "type": "condition", "check": "target.dist < 5" },
+        { "type": "action", "topic": "lunge", "payload": { "speed": 1.5 } }
+      ]
+    },
+    {
+      "type": "sequence",
+      "name": "with others: close the ring",
+      "children": [
+        { "type": "condition", "check": "squad.mission == \"surround\" && squad.size >= 2" },
+        { "type": "action", "topic": "move.surround", "payload": { "radius": 3.6 } }
+      ]
+    },
+    { "type": "action", "topic": "engage" }
+  ]
+}

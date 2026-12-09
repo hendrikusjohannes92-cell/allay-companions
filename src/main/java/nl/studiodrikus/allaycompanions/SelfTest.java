@@ -40,6 +40,7 @@ public class SelfTest {
     private final MinecraftServer server;
     private final ServerLevel level;
     private final FakePlayer fp, fp2, fp3;
+    private String witherMode; private final java.util.List<String> witherActs = new java.util.ArrayList<>();
     static final UUID U3 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000003");
     private BlockPos ax; private long arenaHash; private final Map<BlockPos, net.minecraft.world.level.block.state.BlockState> arenaSnap = new HashMap<>(); private Vec3 oldSpot, noiseAt; private double creeperMin, villStart, cowStart; private Vec3 hutBack; private boolean creeperGo, duelCfg;
     <T extends Entity> java.util.List<T> arena(Class<T> cls) {
@@ -2264,10 +2265,77 @@ public class SelfTest {
             fp.teleportTo(ax.getX() + .5, ax.getY(), ax.getZ() + .5);
             return 0;
         });
+        // wither skeletons: swordsmen that never back off, wake the fortress, weave past arrows; Pip draws them
+        add("wither skeleton", c -> {
+            clearArena();
+            witherMode = c.pd(fp).mode; c.setMode(fp, "stay");                  // first without Pip's help
+            c.run(String.format(Locale.ROOT, "summon minecraft:wither_skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5, ax.getY(), ax.getZ() + 7.5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:wither_skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + 9.5, ax.getY(), ax.getZ() + 9.5));
+            Mob first = arena(Mob.class).stream().min(Comparator.comparingDouble(m -> m.distanceToSqr(fp))).orElse(null);
+            if (first != null) first.setTarget(fp);
+            return 40;
+        });
+        add("fortress awake?", c -> {
+            long on = arena(Mob.class).stream().filter(m -> m.getTarget() == fp).count();
+            check("one wither skeleton that sees you wakes the others", on >= 2, on + " of " + arena(Mob.class).size() + " after you");
+            return 80;
+        });
+        add("closes in?", c -> {
+            Mob sk = arena(Mob.class).stream().min(Comparator.comparingDouble(m -> m.distanceToSqr(fp))).orElse(null);
+            double d = sk == null ? 99 : sk.distanceTo(fp);
+            var skm = sk == null ? null : c.minds.mind(sk);
+            check("a wither skeleton closes in to fight (never keeps its distance)", d <= 3.0, String.format(Locale.ROOT, "%.1f blocks, kind %s, last: %s", d, sk == null ? "-" : nl.studiodrikus.allaycompanions.minds.Minds.kindName(sk), skm == null ? "-" : skm.lastAct));
+            // now with a bow in hand, from further away
+            clearArena();
+            fp.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOW));
+            c.run(String.format(Locale.ROOT, "summon minecraft:wither_skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5, ax.getY(), ax.getZ() + 10.5));
+            for (Mob m : arena(Mob.class)) m.setTarget(fp);
+            witherActs.clear();
+            return 1;
+        });
+        for (int i = 0; i < 8; i++) add("archer " + i, c -> {
+            Mob sk = arena(Mob.class).stream().findFirst().orElse(null);
+            var skm = sk == null ? null : c.minds.mind(sk);
+            if (skm != null) witherActs.add(skm.lastAct);
+            return 15;
+        });
+        add("weaves in?", c -> {
+            Mob sk = arena(Mob.class).stream().findFirst().orElse(null);
+            double d = sk == null ? 99 : sk.distanceTo(fp);
+            check("at an archer it comes in zigzagging", witherActs.contains("move.weave"), String.join(",", witherActs));
+            check("and reaches you", d <= 3.0, String.format(Locale.ROOT, "%.1f blocks", d));
+            fp.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            // Pip's turn: back to following, a wither skeleton in sight
+            clearArena();
+            c.setMode(fp, witherMode == null ? "follow" : witherMode);
+            c.companion(fp).ifPresent(a -> a.teleportTo(fp.getX() + 1, fp.getY() + 2, fp.getZ()));
+            c.run(String.format(Locale.ROOT, "summon minecraft:wither_skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5, ax.getY(), ax.getZ() + 6.5));
+            return 60;
+        });
+        add("pip draws it?", c -> {
+            Mob sk = arena(Mob.class).stream().findFirst().orElse(null);
+            var pip = c.companion(fp).orElse(null);
+            check("Pip draws a wither skeleton it sees to itself", pip == null || (sk != null && sk.getTarget() == pip), sk == null ? "-" : String.valueOf(sk.getTarget()));
+            clearArena();
+            // three hearts left: Pip fights for you
+            fp.setHealth(5f);
+            c.companion(fp).ifPresent(a -> a.teleportTo(fp.getX() + 1, fp.getY() + 2, fp.getZ()));
+            c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %d %.1f {equipment:{head:{id:\"minecraft:leather_helmet\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 5.5));
+            for (Mob m : arena(Mob.class)) m.setTarget(fp);
+            return 70;
+        });
+        add("pip rescues?", c -> {
+            Mob z = arena(Mob.class).stream().findFirst().orElse(null);
+            boolean hit = z != null && (z.getHealth() < z.getMaxHealth() || c.companion(fp).map(a -> z.getTarget() == a).orElse(false));
+            check("at three hearts or less Pip shoots the monster that is after you", c.companion(fp).isEmpty() || hit, z == null ? "-" : String.format(Locale.ROOT, "%.1f/%.1f hp, target %s", z.getHealth(), z.getMaxHealth(), z.getTarget()));
+            fp.setHealth(fp.getMaxHealth());
+            clearArena();
+            return 0;
+        });
         // skeletons keep their distance
         add("skeleton", c -> {
             clearArena();
-            c.run(String.format(Locale.ROOT, "summon minecraft:skeleton %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 3.5));
+            c.run(String.format(Locale.ROOT, "summon minecraft:skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:bow\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 3.5));
             for (Mob m : arena(Mob.class)) m.setTarget(fp);
             return 140;
         });
@@ -2479,7 +2547,7 @@ public class SelfTest {
         // skeletons spread out
         add("skeleton line", c -> {
             clearArena(); clearWild();
-            for (int i = 0; i < 3; i++) c.run(String.format(Locale.ROOT, "summon minecraft:skeleton %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5 + (i - 1) * 0.6, ax.getY(), ax.getZ() + 4.5));
+            for (int i = 0; i < 3; i++) c.run(String.format(Locale.ROOT, "summon minecraft:skeleton %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:bow\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b,active_effects:[{id:\"minecraft:resistance\",amplifier:4b,duration:2000}]}", ax.getX() + .5 + (i - 1) * 0.6, ax.getY(), ax.getZ() + 4.5));
             for (Mob m : arena(Mob.class)) m.setTarget(fp);
             return 160;
         });
@@ -2607,7 +2675,7 @@ public class SelfTest {
             c.run(String.format(Locale.ROOT, "summon minecraft:iron_golem %.1f %d %.1f {Tags:[\"mt\",\"mtg\"],PersistenceRequired:1b}", ax.getX() - 4.5, ax.getY(), ax.getZ() + .5));
             for (int i = -1; i <= 1; i += 2) c.run(String.format(Locale.ROOT, "summon minecraft:villager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b,NoAI:1b}", ax.getX() - 10.5, ax.getY(), ax.getZ() + i * 3.5));
             for (int i = -1; i <= 1; i += 2) c.run(String.format(Locale.ROOT, "summon minecraft:vindicator %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 10.5, ax.getY(), ax.getZ() + i * 6.5));
-            for (int i = -1; i <= 1; i++) c.run(String.format(Locale.ROOT, "summon minecraft:pillager %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 16.5, ax.getY(), ax.getZ() + i * 15.5 + .5));
+            for (int i = -1; i <= 1; i++) c.run(String.format(Locale.ROOT, "summon minecraft:pillager %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:crossbow\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 16.5, ax.getY(), ax.getZ() + i * 15.5 + .5));
             c.run(String.format(Locale.ROOT, "summon minecraft:evoker %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + 17.5, ax.getY(), ax.getZ() + .5));
             raidSeen.clear();
             return 0;

@@ -90,13 +90,14 @@ public final class Minds {
         @Override public String toString() { return kind + (why.isEmpty() ? "" : " " + why); }
     }
     public static final class Mind {
-        final UUID id; final String kind;
+        final UUID id; String kind;
         public String role = "";
         public Order order;
         long thinkAt, reflexUntil;
         public Vec3 lastKnown; long lastKnownAt; UUID about;              // where it last saw/heard/smelled a player
         int noSight;
         Vec3 sweep; long sweepUntil;
+        long alarmAt = -9999;                                              // a wither skeleton: when it last called the fortress
         Hyphae.Node tree;
         public String lastAct = "";
         Mind(UUID id, String kind) { this.id = id; this.kind = kind; }
@@ -106,14 +107,22 @@ public final class Minds {
 
     public Mind mind(Mob m) { return minds.get(m.getUUID()); }
 
+    public static String kindName(Mob m) { return kindOf(m); }
+    static boolean hasRangedWeapon(Mob m) {
+        return m.getMainHandItem().getItem() instanceof net.minecraft.world.item.ProjectileWeaponItem
+            || m.getOffhandItem().getItem() instanceof net.minecraft.world.item.ProjectileWeaponItem;
+    }
+
     /** What kind of fighter a mob is (null: the minds leave it alone). */
     static String kindOf(Mob m) {
         if (m instanceof net.minecraft.world.entity.raid.Raider && !(m instanceof Witch)) return "raider";
         if (m instanceof Creeper) return "creeper";
-        if (m instanceof AbstractSkeleton || m instanceof Pillager) return "ranged";
+        // archers only while they hold a bow or crossbow: a wither skeleton, or a skeleton that lost its bow, fights up close
+        if (m instanceof AbstractSkeleton || m instanceof Pillager) return hasRangedWeapon(m) ? "ranged" : m instanceof net.minecraft.world.entity.monster.skeleton.WitherSkeleton ? "wither" : "melee";
         if (m instanceof Witch) return "support";
         if (m instanceof Spider) return "spider";
         if (m instanceof ZombifiedPiglin) return null;            // neutral; vanilla handles its anger
+        if (m instanceof net.minecraft.world.entity.monster.zombie.Drowned && m.getMainHandItem().is(Items.TRIDENT)) return null;   // throws its trident: vanilla does that best
         if (m instanceof Zombie || m instanceof AbstractIllager) return "melee";
         if (m instanceof Wolf w) return w.isTame() ? null : "wolf";
         if (m instanceof IronGolem) return "golem";
@@ -140,7 +149,7 @@ public final class Minds {
     // ================================================================== the trees (Hyphae)
     final Map<String, String> treeSrc = new HashMap<>();
     void loadTrees() {
-        for (String k : new String[]{"melee", "ranged", "creeper", "spider", "support", "wolf"}) {
+        for (String k : new String[]{"melee", "ranged", "creeper", "spider", "support", "wolf", "wither"}) {
             try (var in = Minds.class.getResourceAsStream("/data/allay_companions/hyphae/" + k + ".bt.json")) {
                 if (in == null) { AllayCompanions.LOG.warn("Byxin Minds: no tree for {}", k); continue; }
                 String src = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -223,6 +232,7 @@ public final class Minds {
         for (Mob m : seen) {
             Mind md = minds.get(m.getUUID());
             if (md == null) { md = new Mind(m.getUUID(), kindOf(m)); md.thinkAt = tick + (m.getId() % 10); minds.put(md.id, md); }
+            else { String k = kindOf(m); if (k != null && !k.equals(md.kind)) md.kind = k; }   // picked up or lost a bow
             fit(m);
             reflexes(m, md);
             if (m instanceof IronGolem ig) golemTick(ig, md);
@@ -383,6 +393,12 @@ public final class Minds {
                 w.put("self.first_creeper", first);
             }
             w.put("target.behind_me", facing < -0.25);
+            if ("wither".equals(md.kind)) {
+                // a wither skeleton is 2.4 blocks tall: a player in a 2-high tunnel is out of its reach
+                BlockPos head = t.blockPosition().above(2);
+                w.put("target.low_ceiling", !m.level().getBlockState(head).getCollisionShape(m.level(), head).isEmpty());
+                w.put("self.alarm_ready", tick - md.alarmAt > 200);
+            }
             w.put("self.has_los", visible);
         } else if (md.lastKnown != null) {
             w.put("target.dist", m.position().distanceTo(md.lastKnown));
@@ -506,6 +522,51 @@ public final class Minds {
                 md.order = new Order(Order.Kind.MOVE, to, p.has("speed") ? p.get("speed").getAsDouble() : 1.0, tick + 14, t, "stalk");
                 return Hyphae.Status.SUCCESS;
             }
+            case "alarm" -> {                                                     // the fortress wakes: every wither skeleton near joins in
+                if (t == null) return Hyphae.Status.FAILURE;
+                md.alarmAt = tick;
+                for (Mob o : m.level().getEntitiesOfClass(Mob.class, m.getBoundingBox().inflate(p.has("radius") ? p.get("radius").getAsDouble() : 24),
+                        o -> o != m && o.getType() == m.getType() && o.getTarget() == null && o.isAlive())) {
+                    o.setTarget(t);
+                    Mind om = minds.get(o.getUUID()); if (om != null) om.alarmAt = tick;          // no chain of echoes
+                }
+                return Hyphae.Status.FAILURE;                                      // and carry on with the rest of the tree
+            }
+            case "lunge" -> {                                                     // the last few blocks at a run: no time to step back
+                if (t == null) return Hyphae.Status.FAILURE;
+                md.order = new Order(Order.Kind.MOVE, t.position(), p.has("speed") ? p.get("speed").getAsDouble() : 1.5, tick + 10, t, "lunge");
+                return Hyphae.Status.SUCCESS;
+            }
+            case "move.weave" -> {                                                // at an archer: in, but zigzag, so the arrows miss
+                if (t == null) return Hyphae.Status.FAILURE;
+                Vec3 to = t.position().subtract(m.position()).multiply(1, 0, 1);
+                if (to.lengthSqr() < 1e-3) return act(m, md, "engage", p, wm);
+                to = to.normalize();
+                Vec3 side = new Vec3(-to.z, 0, to.x).scale((((tick / 16) + m.getId()) & 1) == 0 ? 2.5 : -2.5);
+                Vec3 go = standable(m, m.position().add(to.scale(3)).add(side));
+                if (go == null) return act(m, md, "lunge", p, wm);
+                md.order = new Order(Order.Kind.MOVE, go, 1.35, tick + 10, t, "weave");
+                return Hyphae.Status.SUCCESS;
+            }
+            case "move.lurk" -> {                                                 // the player hides where it cannot fit: wait beside the way out, out of sight
+                if (t == null) return Hyphae.Status.FAILURE;
+                double r = p.has("dist") ? p.get("dist").getAsDouble() : 4.5;
+                Vec3 look = t.getLookAngle().multiply(1, 0, 1);
+                look = look.lengthSqr() < 1e-4 ? new Vec3(1, 0, 0) : look.normalize();
+                Vec3 best = null; double bs = -1e9;
+                for (int k = 0; k < 16; k++) {
+                    double a = Math.PI * 2 * k / 16;
+                    Vec3 c = standable(m, new Vec3(t.getX() + Math.cos(a) * r, t.getY(), t.getZ() + Math.sin(a) * r));
+                    if (c == null || !fits(m, c)) continue;
+                    Vec3 dir = c.subtract(t.position()).multiply(1, 0, 1).normalize();
+                    double sc = -c.distanceTo(m.position()) - look.dot(dir) * 6;    // near it, and not where they look
+                    if (sc > bs) { bs = sc; best = c; }
+                }
+                if (best == null) return Hyphae.Status.FAILURE;
+                if (m.position().distanceTo(best) < 1.2) return act(m, md, "hold", p, wm);
+                md.order = new Order(Order.Kind.MOVE, best, 1.1, tick + 14, t, "lurk");
+                return Hyphae.Status.SUCCESS;
+            }
             case "call" -> {                                                       // reinforcements: the pack joins in
                 if (t == null) return Hyphae.Status.FAILURE;
                 for (Mob o : m.level().getEntitiesOfClass(Mob.class, m.getBoundingBox().inflate(16), o -> o != m && o.getType() == m.getType() && o.getTarget() == null && o.isAlive()))
@@ -527,7 +588,7 @@ public final class Minds {
     Vec3 surroundSlot(Mob m, LivingEntity t, Squad s, double r) {
         if (s.slotsFor != s.missionSince || !s.slots.containsKey(m.getUUID())) {
             List<Mob> ring = new ArrayList<>();
-            for (Mob o : s.members) { Mind om = minds.get(o.getUUID()); if (om != null && ("melee".equals(om.kind) || "spider".equals(om.kind)) && o.isAlive()) ring.add(o); }
+            for (Mob o : s.members) { Mind om = minds.get(o.getUUID()); if (om != null && ("melee".equals(om.kind) || "spider".equals(om.kind) || "wither".equals(om.kind)) && o.isAlive()) ring.add(o); }
             if (ring.size() < 2) return null;
             double cx = 0, cz = 0;
             for (Mob o : ring) { cx += o.getX(); cz += o.getZ(); }
@@ -562,6 +623,16 @@ public final class Minds {
     }
 
     /** The nearest place near p where the mob can stand (two blocks of air above solid ground), searching up and down. */
+    /** Room to stand for this mob's height (a wither skeleton needs three blocks). */
+    static boolean fits(Mob m, Vec3 v) {
+        BlockPos b = BlockPos.containing(v);
+        for (int i = 0; i < Math.ceil(m.getBbHeight()); i++) {
+            BlockPos q = b.above(i);
+            if (!m.level().getBlockState(q).getCollisionShape(m.level(), q).isEmpty()) return false;
+        }
+        return true;
+    }
+
     static Vec3 standable(Mob m, Vec3 p) {
         var lv = m.level();
         BlockPos b = BlockPos.containing(p);
@@ -617,7 +688,7 @@ public final class Minds {
             s.morale = (s.members.size() / (double) Math.max(1, s.peak)) * (hp / Math.max(1, s.members.size()));
             // the mission
             String want = s.mission;
-            int melee = (int) s.members.stream().filter(m -> { String k = minds.get(m.getUUID()).kind; return "melee".equals(k) || "spider".equals(k); }).count();
+            int melee = (int) s.members.stream().filter(m -> { String k = minds.get(m.getUUID()).kind; return "melee".equals(k) || "spider".equals(k) || "wither".equals(k); }).count();
             if (s.morale < 0.35 && s.members.size() >= 2) want = "regroup";
             else if (p.getHealth() < p.getMaxHealth() * 0.35f) want = "press";
             else if ("regroup".equals(s.mission) && tick - s.missionSince < 100) want = "regroup";
@@ -780,7 +851,7 @@ public final class Minds {
     static boolean isRaider(Mob m) { return m instanceof net.minecraft.world.entity.raid.Raider; }
     static String raidRole(Mob m) {
         if (m instanceof net.minecraft.world.entity.monster.illager.Vindicator || m instanceof net.minecraft.world.entity.monster.Ravager) return "tank";
-        if (m instanceof Pillager) return "marksman";
+        if (m instanceof Pillager && hasRangedWeapon(m)) return "marksman";
         if (m instanceof Witch) return "medic";
         return "caster";                                                   // evokers, illusioners
     }

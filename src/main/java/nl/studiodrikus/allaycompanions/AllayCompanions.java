@@ -207,11 +207,12 @@ public class AllayCompanions implements ModInitializer {
                         try {
                             r = switch (a[0]) {
                                 case "arena" -> film.arena(src.getLevel(), Integer.parseInt(a[1]), a[2].equals("auto") ? FilmScenes.AUTO : Integer.parseInt(a[2]), Integer.parseInt(a[3]));
-                                case "scene" -> film.scene(a[1]);
+                                case "scene" -> a.length > 2 ? film.scene(a[1], Float.parseFloat(a[2])) : film.scene(a[1]);
+                                case "labels" -> { film.labels = a.length < 2 || !a[1].equals("off"); yield "labels " + (film.labels ? "on" : "off"); }
                                 case "look" -> { film.look(Float.parseFloat(a[1])); yield "hero looks " + a[1]; }
                                 case "lair" -> film.lair(src.getLevel(), net.minecraft.core.BlockPos.containing(src.getPosition()), a.length > 1 && a[1].equals("fight"));
                                 case "done" -> film.done();
-                                case "place" -> film.place(src.getLevel(), Integer.parseInt(a[1]), Integer.parseInt(a[2]));
+                                case "place" -> film.place(src.getLevel(), Integer.parseInt(a[1]), Integer.parseInt(a[2]), a.length > 3 ? Integer.valueOf(a[3]) : null);
                                 case "status" -> film.status();
                                 case "watch" -> film.watch();
                                 case "hit" -> film.hit(src.getLevel(), a.length > 1 ? a[1] : "iron_golem", net.minecraft.core.BlockPos.containing(src.getPosition()));
