@@ -147,6 +147,18 @@ public class AllayCompanions implements ModInitializer {
                                 src.sendSuccess(() -> Component.literal(r), false);
                                 return 1;
                             }))
+                            .then(Commands.literal("tunnel").requires(src -> devTools()).executes(ctx -> {
+                                // the vultures of the nearest site fly to the lair and break it open, as when the baby is brought home (testing)
+                                var src = ctx.getSource();
+                                if (companions.quest == null) companions.quest = new Quest(companions);
+                                Quest.Site best = null; double bd = Double.MAX_VALUE;
+                                for (Quest.Site s0 : companions.quest.sites) if (s0.dim.equals(src.getLevel().dimension().identifier().toString()) && s0.entrance.distSqr(net.minecraft.core.BlockPos.containing(src.getPosition())) < bd) { bd = s0.entrance.distSqr(net.minecraft.core.BlockPos.containing(src.getPosition())); best = s0; }
+                                if (best == null) return 0;
+                                companions.quest.vulturesOpen(src.getLevel(), best);
+                                final Quest.Site fb = best;
+                                src.sendSuccess(() -> Component.literal("tunnel at " + fb.entrance.toShortString()), false);
+                                return 1;
+                            }))
                             .then(Commands.literal("walk").requires(src -> devTools()).executes(ctx -> {
                                 // walks the nearest gorge village from house to house and reports where it stops or needs a jump
                                 var src = ctx.getSource(); var lv = src.getLevel();

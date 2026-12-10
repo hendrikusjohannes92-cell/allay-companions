@@ -259,6 +259,28 @@ final class Quest {
     }
     boolean sealed(ServerLevel lv, Site s) { return lv.getBlockState(s.entrance).is(Blocks.CRYING_OBSIDIAN); }
 
+    /** The tunnel is planned from the massif's shape; where the real mountainside is higher (other terrain mods, a bend in the slope)
+     *  its mouth can end inside the rock. Dig it on, past the magic wall, until it comes out under the open sky. */
+    void openTunnel(ServerLevel lv, Site s) {
+        int ox = -s.dx, oz = -s.dz, px = -s.dz, pz = s.dx, dug = 0;
+        for (int k = 1; k <= 24; k++) {
+            BlockPos q = s.entrance.offset(ox * k, 0, oz * k);
+            lv.getChunk(q.getX() >> 4, q.getZ() >> 4);
+            boolean open = true;
+            for (int w = -1; w <= 1; w++) for (int y = 0; y <= 2; y++) { net.minecraft.world.level.block.state.BlockState st = lv.getBlockState(q.offset(px * w, y, pz * w)); if (!st.isAir() && !st.canBeReplaced()) open = false; }
+            if (k == 1 && !open) return;                                  // not a generated tunnel running on past the wall (a hand-built site): leave it
+            if (!open) for (int w = -1; w <= 1; w++) for (int y = 0; y <= 2; y++) {
+                BlockPos b = q.offset(px * w, y, pz * w);
+                net.minecraft.world.level.block.state.BlockState st = lv.getBlockState(b);
+                if (st.isAir() || st.canBeReplaced()) continue;
+                if (st.hasBlockEntity()) continue;
+                lv.destroyBlock(b, false); dug++;
+            }
+            if (open && lv.canSeeSky(q.above(2))) break;
+        }
+        if (dug > 0) AllayCompanions.LOG.info("Allay Companions: dug {} blocks to open the tunnel to the Wizard's lair at {}", dug, s.entrance.toShortString());
+    }
+
     void rebuildCages(ServerLevel lv, Site s) {
         for (Allay a : lv.getEntitiesOfClass(Allay.class, new AABB(s.lair).inflate(LAIR_R + 2), a -> a.entityTags().contains(CAGED))) a.discard();
         for (int i = -1; i <= 1; i++) {
@@ -387,6 +409,7 @@ final class Quest {
         Companions.PlayerData d = c.pd(p);
         for (Site s : sites) if (!s.ready && level(s) == p.level() && p.blockPosition().distSqr(s.center) < 96 * 96) prepare(s);
         if (!active() || d.bonded || d.quest >= 4) return;
+        if (d.quest <= 1 && tick % 2 == 0) villageStart(p, d);
         Site s = siteOf(p);
         if (s == null && d.quest >= 1) {
             Site n = nearest(p, 400);
@@ -410,12 +433,41 @@ final class Quest {
             double dist = Math.sqrt(p.blockPosition().distSqr(s.nest));
             if (dist < 3.5) deliver(p, lv, s);
             else if (tick % 10 == 0) c.note(p, "The nest: " + (int) dist + " blocks " + compass(p.position(), Vec3.atCenterOf(s.nest)));
-        } else if (d.quest == 3 && s != null) {
+        } else if (d.quest == 3) {
+            for (Site x : sites) {                                        // any open lair will do, not only the one of your own gorge
+                if (x == s || x.wizard != null || level(x) != p.level() || p.blockPosition().distSqr(x.lair) >= (LAIR_R + 1) * (LAIR_R + 1) || sealed(level(x), x)) continue;
+                s = x; d.questSite = x.key(); c.saveData(); break;
+            }
+            if (s == null) return;
             ServerLevel lv = level(s);
             if (lv != p.level()) return;
-            if (sealed(lv, s)) sealEntrance(lv, s, false);
+            final Site fs0 = s;
+            if (sealed(lv, s) && flyers.stream().noneMatch(f -> f.length > 4 && f[4] == fs0)) { openTunnel(lv, s); sealEntrance(lv, s, false); }   // (a reload while the wall was still up)
             if (s.wizard == null && p.blockPosition().distSqr(s.lair) < (LAIR_R + 1) * (LAIR_R + 1)) startFight(lv, s);
             else if (s.wizard == null && tick % 10 == 0) c.note(p, "The Wizard's cave: " + (int) Math.sqrt(p.blockPosition().distSqr(s.lair)) + " blocks " + compass(p.position(), Vec3.atCenterOf(s.lair)));
+        }
+    }
+    /** Walking into a gorge village starts the quest, for the gorge that village is in: its baby vulture, its nest, its Wizard's lair.
+     *  Just as a stronghold or a village is found on the way, any gorge village will do, and a later one takes over while you're still looking. */
+    void villageStart(ServerPlayer p, Companions.PlayerData d) {
+        if (!GorgeVillage.ENABLED || !(p.level() instanceof ServerLevel lv)) return;
+        Verdon v = Verdon.of(lv.getChunkSource().randomState());
+        if (v == null) return;
+        int bx = p.getBlockX(), bz = p.getBlockZ();
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+            Verdon.Massif m = v.cell(Math.floorDiv(bx, v.cellSize()) + a, Math.floorDiv(bz, v.cellSize()) + b);
+            if (m == Verdon.NONE || m.peaks.length == 0) continue;
+            GorgeVillage.Plan pl = GorgeVillage.plan(v, m, lv);
+            if (pl == null || pl.first == null || bx < pl.minX - 6 || bx > pl.maxX + 6 || bz < pl.minZ - 6 || bz > pl.maxZ + 6) continue;
+            int gx = (int) m.sx, gz = (int) m.sz;
+            if (d.quest == 1 && Math.hypot(gx - d.questX, gz - d.questZ) < 250) return;   // already looking in this gorge
+            boolean first = d.quest == 0;
+            d.quest = 1; d.questX = gx; d.questZ = gz; d.questSite = null; c.saveData();
+            if (first) {
+                tell(p, "The villagers of the gorge whisper about the Wizard of the Gorge. He stole the light of the allays and locked them in his cave.");
+                tell(p, "Only the vultures know where he hides. One of their little ones fell from the nest onto a ledge in this gorge... Find it, and bring it home!");
+            } else tell(p, "The villagers here tell the same story: a baby vulture fell from its nest in this gorge too. Look for the vultures circling over it.");
+            return;
         }
     }
     boolean noOneCarrying(Site s) {
@@ -436,13 +488,14 @@ final class Quest {
         c.run(in(lv) + String.format(Locale.ROOT, "summon minecraft:item_display %.1f %.1f %.1f %s", s.nest.getX() + .5, s.nest.getY() + 0.0, s.nest.getZ() + .5, babyNbt(NEST_BABY)));
         c.run(in(lv) + String.format(Locale.ROOT, "particle minecraft:heart %.1f %.1f %.1f 0.5 0.4 0.5 0 10", s.nest.getX() + .5, s.nest.getY() + 1.0, s.nest.getZ() + .5));
         c.run(in(lv) + String.format(Locale.ROOT, "playsound minecraft:entity.phantom.flap neutral @a %d %d %d 2 0.6", s.nest.getX(), s.nest.getY(), s.nest.getZ()));
-        flyers.add(new Object[]{lv, Vec3.atCenterOf(s.nest).add(0, 2, 0), Vec3.atCenterOf(s.entrance).add(0, 1, 0), tick});
-        sealEntrance(lv, s, false);
+        vulturesOpen(lv, s);
         tell(p, "The little one is home! The vultures cry out and soar up to the snowy peak beside the gorge. Up there, the magic wall in front of a cave breaks!");
         tell(p, "That must be the Wizard's lair, in the ice at the top of the peak. Be ready: he is strong, and stronger still when more of you come.");
         c.startGuide(p, s.lair.getX(), s.lair.getZ(), "the Wizard's cave");
     }
     final List<Object[]> flyers = new ArrayList<>();
+    /** The vultures fly from the nest to the lair's peak; when they get there they break the way open: the rock in front and the magic wall. */
+    void vulturesOpen(ServerLevel lv, Site s) { flyers.add(new Object[]{lv, Vec3.atCenterOf(s.nest).add(0, 2, 0), Vec3.atCenterOf(s.entrance).add(0, 1, 0), tick, s}); }
 
     // ---------------------------------------------------------------- the fight
     String bar(Site s) { return "allay_companions:wizard_" + s.index; }
@@ -495,7 +548,10 @@ final class Quest {
         }
         flyers.removeIf(f -> {
             int age = tick - (int) f[3];
-            if (age > 100) return true;
+            if (age > 100) {
+                if (f.length > 4) { ServerLevel fl = (ServerLevel) f[0]; Site fs = (Site) f[4]; openTunnel(fl, fs); if (sealed(fl, fs)) sealEntrance(fl, fs, false); }
+                return true;
+            }
             Vec3 a = (Vec3) f[1], b = (Vec3) f[2];
             Vec3 v = a.lerp(b, age / 100.0).add(0, Math.sin(age / 100.0 * Math.PI) * 6, 0);
             c.run(in((ServerLevel) f[0]) + String.format(Locale.ROOT, "particle minecraft:end_rod %.2f %.2f %.2f 0.15 0.15 0.15 0.01 3 force", v.x, v.y, v.z));

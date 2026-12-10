@@ -838,7 +838,11 @@ public class SelfTest {
         });
         add("modes", c -> {
             c.setMode(fp, "stay");
-            c.companion(fp).ifPresent(a -> a.teleportTo(fp.getX() + 30, fp.getY() + 2, fp.getZ()));
+            c.companion(fp).ifPresent(a -> {   // a free spot 30 away (not inside the rock, or it pops out to you)
+                double[][] tries = {{30, 2, 0}, {-30, 2, 0}, {0, 2, 30}, {0, 2, -30}, {30, 12, 0}, {-30, 12, 0}, {0, 12, 30}, {0, 12, -30}};
+                for (double[] t : tries) if (Companions.fits((net.minecraft.server.level.ServerLevel) a.level(), a, fp.getX() + t[0], fp.getY() + t[1], fp.getZ() + t[2])) { a.teleportTo(fp.getX() + t[0], fp.getY() + t[1], fp.getZ() + t[2]); return; }
+                a.teleportTo(fp.getX() + 30, fp.getY() + 2, fp.getZ());
+            });
             c.tickPlayer(fp, true);
             check("stay: does not follow", c.companion(fp).map(a -> a.distanceTo(fp) > 20).orElse(false),
                   c.companion(fp).map(a -> String.format(Locale.ROOT, "%.1f away, mode %s, %s", a.distanceTo(fp), c.pd(fp).mode, a.blockPosition().toShortString())).orElse("no companion, mode " + c.pd(fp).mode));
@@ -1965,6 +1969,7 @@ public class SelfTest {
             // bring it home
             fp3.setPos(qs.nest.getX() + .5, qs.nest.getY(), qs.nest.getZ() + .5);
             c.quest.playerSecond(fp3);
+            for (int i = 0; i < 105; i++) c.quest.tick();               // the vultures fly to the peak and break the wall when they get there
             check("back in the nest: the vultures show the way and the magic wall breaks", c.pd(fp3).quest == 3 && !Quest.hasBaby(fp3) && !c.quest.sealed(level, qs) && last3().contains("Wizard"), last3());
             // the fight: the newcomer and a friend (with a companion already) enter the cave
             fp3.setPos(qs.lair.getX() + 3.5, qs.lair.getY(), qs.lair.getZ() + .5);
@@ -2149,10 +2154,20 @@ public class SelfTest {
             check("generated gorge: pick up the baby", Quest.hasBaby(fp3) && c.pd(fp3).quest == 2, last3());
             fp3.setPos(gs.nest.getX() + .5, gs.nest.getY(), gs.nest.getZ() + .5);
             c.quest.playerSecond(fp3);
+            boolean early = !c.quest.sealed(level, gs);
+            for (int i = 0; i < 105; i++) c.quest.tick();
+            check("generated gorge: the wall stays up until the vultures get there", !early, null);
+            int ox = -gs.dx, oz = -gs.dz; boolean through = false;
+            for (int k = 1; k <= 24 && !through; k++) { BlockPos q = gs.entrance.offset(ox * k, 0, oz * k); through = level.getBlockState(q).isAir() && level.getBlockState(q.above()).isAir() && level.canSeeSky(q.above(2)); }
+            check("generated gorge: the vultures open the way from the mountainside to the cave", through, gs.entrance.toShortString());
             check("generated gorge: the nest is on the rim and the cave opens", c.pd(fp3).quest == 3 && !c.quest.sealed(level, gs), gs.nest.toShortString() + " " + last3());
+            // any open lair will do: pretend the baby came home in another gorge, then walk into this cave
+            Quest.Site other = c.quest.sites.stream().filter(x -> x != gs).findFirst().orElse(null);
+            if (other != null) { c.pd(fp3).questSite = other.key(); }
             fp3.setPos(gs.lair.getX() + .5, gs.lair.getY(), gs.lair.getZ() + 2.5);
             fp3.getAbilities().invulnerable = true;
             c.quest.playerSecond(fp3);
+            if (other != null) check("any open lair will do: the fight starts in the cave you walk into", gs.key().equals(c.pd(fp3).questSite), c.pd(fp3).questSite);
             Mob w = c.quest.wizardMob(level, gs);
             check("generated gorge: the Wizard rises in his cave (1 player: 150 health)", w != null && (int) w.getMaxHealth() == 150, w == null ? "none" : "" + w.getMaxHealth());
             if (w != null) w.hurtServer(level, level.damageSources().playerAttack(fp3), 5000f);
@@ -2193,6 +2208,21 @@ public class SelfTest {
             var r = GorgeVillage.walkReport(level, vplan);
             check("gorge village: you can walk from house to house over the bridges", r[0].isEmpty(), String.join(" | ", r[0]));
             check("gorge village: and without jumping (the bridges rise in half-block steps)", r[1].isEmpty(), String.join(" | ", r[1]));
+            // walking into the village starts the quest for this gorge (a newcomer who never met a spirit)
+            Companions.PlayerData d = c.pd(fp3);
+            int q0 = d.quest, x0 = d.questX, z0 = d.questZ; String s0 = d.questSite; boolean b0 = d.bonded;
+            d.quest = 0; d.bonded = false; d.questSite = null; d.questX = 0; d.questZ = 0;
+            fp3.setPos(vplan.minX - 40, vplan.first.getY() + 4, vplan.minZ - 40);
+            c.quest.villageStart(fp3, d);
+            check("outside the gorge village the quest has not started", d.quest == 0, "quest " + d.quest);
+            fp3.setPos((vplan.minX + vplan.maxX) / 2.0, vplan.first.getY() + 2, (vplan.minZ + vplan.maxZ) / 2.0);
+            c.quest.villageStart(fp3, d);
+            check("walk into a gorge village: the quest starts, for this gorge", d.quest == 1 && d.questX == (int) gorgeM.sx && d.questZ == (int) gorgeM.sz && last3().contains("vulture"),
+                    "quest " + d.quest + " at " + d.questX + " " + d.questZ + " | " + last3());
+            int said = said3.size();
+            c.quest.villageStart(fp3, d);
+            check("and it doesn't tell the story again while you look in the same gorge", d.quest == 1 && said3.size() == said, null);
+            d.quest = q0; d.questX = x0; d.questZ = z0; d.questSite = s0; d.bonded = b0; c.saveData();
             c.run(String.format(Locale.ROOT, "forceload remove %d %d %d %d", vplan.minX - 8, vplan.minZ - 8, vplan.maxX + 8, vplan.maxZ + 8));
             return 0;
         });

@@ -20,6 +20,8 @@ Download: [Modrinth](https://modrinth.com/mod/allay-companions) · [CurseForge](
 
 **The spirits.** Somewhere in those walls, spirit allays hide, glittering softly. Find one and it asks the same thing every time: *free us from the Wizard.*
 
+**The villages.** Walk into a gorge village and the villagers tell you the same story: the quest starts for that gorge.
+
 **The vultures.** Griffon vultures circle the rim. Only they know where the Wizard hides. One of their chicks has fallen onto a ledge. Carry it back to the nest and the vultures soar to the snowy peak, where the magic wall in front of a cave breaks.
 
 **The Wizard of the Gorge.** He waits in an ice cave at the top. He splits into copies, and he gets stronger with every player who comes along. Find the real one and strike true.
