@@ -46,10 +46,10 @@ public class AllayCompanions implements ModInitializer {
             } catch (Exception e) { LOG.warn("Allay Companions: could not add vulture models to Polymer", e); }
         }
         ServerLifecycleEvents.SERVER_STARTING.register(server -> Verdon.WORLD_DIR = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).toAbsolutePath().normalize());
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> companions = new Companions(server));
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> { companions = new Companions(server); Companions.live = companions; });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-            if (companions != null) companions.shutdown();
-            companions = null;
+            if (companions != null) { try { companions.tricks.stopAll(); companions.colourRig.clear(); companions.vultures.clear(); } catch (Exception ignored) {} companions.shutdown(); }
+            companions = null; Companions.live = null;
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (companions != null) companions.tick();
@@ -67,11 +67,15 @@ public class AllayCompanions implements ModInitializer {
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
             if (companions != null && !companions.cfg.privateChat) companions.onChat(sender, message.signedContent());
         });
-        // sneak + right-click your own companion with an empty hand: open its bag
+        // sneak + right-click your own companion (whatever is in your hand): open its bag
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
                 companions == null || companions.allowDamage(entity, source));
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (companions != null && companions.quest != null) companions.quest.onDeath(entity);
+            if (companions != null) companions.vultures.died(entity);
+        });
+        net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
+            if (companions != null && taken > 0) companions.vultures.hurt(entity, source);
         });
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) ->
                 companions == null || companions.allowDeath(entity, source));
@@ -87,17 +91,41 @@ public class AllayCompanions implements ModInitializer {
             return net.minecraft.world.InteractionResult.PASS;
         });
         net.fabricmc.fabric.api.event.player.UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
+            if (companions != null && player instanceof ServerPlayer sp && isCompanionEgg(sp.getItemInHand(hand))) {
+                companions.hatch(sp, hit.getBlockPos().relative(hit.getDirection()));
+                if (!sp.getAbilities().instabuild) sp.getItemInHand(hand).shrink(1);
+                return InteractionResult.SUCCESS;
+            }
             if (companions != null && companions.travel != null && player instanceof ServerPlayer sp) companions.travel.onDoorUsed(sp, hit.getBlockPos());
             return InteractionResult.PASS;     // just remembers which door you opened, so it may follow you through it
         });
         UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (entity instanceof Allay al && hand == net.minecraft.world.InteractionHand.OFF_HAND && Arms.isShield(player.getItemInHand(hand))) {
+                if (player instanceof ServerPlayer sp) {   // your game may already have shown it going over: put it right again
+                    sp.inventoryMenu.sendAllDataToRemote();
+                    var eq = new java.util.ArrayList<com.mojang.datafixers.util.Pair<net.minecraft.world.entity.EquipmentSlot, net.minecraft.world.item.ItemStack>>();
+                    eq.add(com.mojang.datafixers.util.Pair.of(net.minecraft.world.entity.EquipmentSlot.MAINHAND, al.getMainHandItem().copy()));
+                    sp.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket(al.getId(), eq));
+                }
+                return InteractionResult.FAIL;        // the shield in your left hand is yours: it never goes to an allay
+            }
+            if (companions != null && Vultures.isVulture(entity)) return companions.vultures.interact(player, hand, entity);
             if (companions != null && companions.quest != null && player instanceof ServerPlayer sp && entity.entityTags().contains(Quest.BABY_HIT))
                 return companions.quest.pickUp(sp) ? InteractionResult.SUCCESS : InteractionResult.PASS;
             if (companions != null && player instanceof ServerPlayer sp && entity instanceof Allay allay
-                    && sp.isShiftKeyDown() && sp.getItemInHand(hand).isEmpty() && companions.isCompanionOf(allay, sp)) {
-                companions.openBag(sp);
+                    && sp.isShiftKeyDown() && hand == net.minecraft.world.InteractionHand.MAIN_HAND && companions.isCompanionOf(allay, sp)) {
+                net.minecraft.world.item.ItemStack h = sp.getMainHandItem();
+                if (Arms.isWeapon(h) || Arms.isShield(h) || Arms.isBow(h)) companions.openGear(sp);   // crouch-click holding a sword, shield or bow: its gear
+                else companions.openBag(sp);                                                     // else its bag
                 return InteractionResult.SUCCESS;
             }
+            if (companions != null && player instanceof ServerPlayer sp && entity instanceof Allay allay && companions.isCompanionOf(allay, sp)
+                    && hand == net.minecraft.world.InteractionHand.MAIN_HAND && companions.arms.give(sp, allay, hand))
+                return InteractionResult.SUCCESS;     // a sword, axe, mace, trident or shield: into its gear, to fight with
+            if (companions != null && entity instanceof Allay allay && Arms.isView(allay.getMainHandItem()) && !player.getItemInHand(hand).isEmpty() && !companions.arms.busy(allay))
+                allay.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.ItemStack.EMPTY);   // something to carry: the sword goes back in its bag and it takes it
+            if (companions != null && entity instanceof Allay allay && Arms.holdsView(allay) && player.getItemInHand(hand).isEmpty())
+                return InteractionResult.FAIL;        // its weapon and shield stay with it (take them out of its bag)
             if (companions != null && player instanceof ServerPlayer sp && entity instanceof Allay allay && companions.isCompanion(allay)
                     && sp.getItemInHand(hand).isDamageableItem()) {
                 return InteractionResult.FAIL;       // a companion never takes your pickaxe, sword or armor when you click it by accident
@@ -113,6 +141,7 @@ public class AllayCompanions implements ModInitializer {
                     .then(Commands.literal("name").then(Commands.argument("name", StringArgumentType.greedyString())
                             .executes(ctx -> { companions.rename(ctx.getSource().getPlayerOrException(), StringArgumentType.getString(ctx, "name")); return 1; })))
                     .then(Commands.literal("bag").executes(ctx -> { companions.openBag(ctx.getSource().getPlayerOrException()); return 1; }))
+                    .then(Commands.literal("gear").executes(ctx -> { companions.openGear(ctx.getSource().getPlayerOrException()); return 1; }))
                     .then(Commands.literal("color").then(Commands.argument("color", StringArgumentType.word())
                             .executes(ctx -> { companions.setColor(ctx.getSource().getPlayerOrException(), StringArgumentType.getString(ctx, "color")); return 1; })))
                     .then(Commands.literal("places").executes(ctx -> { companions.listPlaces(ctx.getSource().getPlayerOrException()); return 1; }))
@@ -120,6 +149,12 @@ public class AllayCompanions implements ModInitializer {
                     .then(Commands.literal("follow").executes(ctx -> { companions.setMode(ctx.getSource().getPlayerOrException(), "follow"); return 1; })));
             dispatcher.register(Commands.literal("allaycompanions")
                     .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .then(Commands.literal("egg").executes(ctx -> {
+                        ServerPlayer p = ctx.getSource().getPlayerOrException();
+                        p.getInventory().add(companionEgg());
+                        ctx.getSource().sendSuccess(() -> Component.literal("Allay Companion spawn egg given"), true);
+                        return 1;
+                    }))
                     .then(Commands.literal("reload").executes(ctx -> {
                         companions.reloadConfig();
                         ctx.getSource().sendSuccess(() -> Component.literal("Allay Companions config reloaded"), true);
@@ -274,5 +309,19 @@ public class AllayCompanions implements ModInitializer {
 
     static MinecraftServer serverOf(ServerPlayer p) {
         return p.level().getServer();
+    }
+
+    /** The Allay Companion spawn egg: a vanilla allay egg (so plain clients still see an egg) with our own look. */
+    public static net.minecraft.world.item.ItemStack companionEgg() {
+        var st = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ALLAY_SPAWN_EGG);
+        st.set(net.minecraft.core.component.DataComponents.ITEM_MODEL, net.minecraft.resources.Identifier.parse("allay_companions:companion_egg"));
+        st.set(net.minecraft.core.component.DataComponents.ITEM_NAME, Component.literal("Allay Companion Spawn Egg"));
+        var tag = new net.minecraft.nbt.CompoundTag(); tag.putBoolean("allay_companions_egg", true);
+        st.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tag));
+        return st;
+    }
+    public static boolean isCompanionEgg(net.minecraft.world.item.ItemStack st) {
+        var cd = st.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        return st.is(net.minecraft.world.item.Items.ALLAY_SPAWN_EGG) && cd != null && cd.copyTag().getBooleanOr("allay_companions_egg", false);
     }
 }

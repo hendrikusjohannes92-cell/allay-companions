@@ -56,8 +56,12 @@ public class Config {
     public int errandMaxDistance = 0;
     /** How fast it travels on errands while out of sight, in blocks per second. */
     public double errandSpeed = 8.0;
-    /** The companion wears a leather shoulder bag and carries a lantern (item displays; the bag comes with the resource pack). */
+    /** The companion body: an allay in its own blue with a shoulder bag, a lantern, little flight tricks and a player's sword and shield (needs Polymer's resource pack; wild allays stay vanilla). */
     public boolean costume = true;
+    /** Players can give their companion another body colour (16 dyes or the rainbow); off by default, then it keeps the allay's own blue. */
+    public boolean colorBody = false;
+    /** Flight tricks while it has nothing to do (looping, spiral swirl, figure eight). */
+    public boolean tricks = true;
     /** In a chest room (chests with signs) it sorts what is in its bag into the right chests by itself. */
     public boolean autoSort = true;
     public int defendRange = 12;

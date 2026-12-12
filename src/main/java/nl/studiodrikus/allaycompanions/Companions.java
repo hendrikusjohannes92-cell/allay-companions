@@ -86,6 +86,8 @@ public class Companions {
     /** Saved per player (allay_companions/players.json in the world folder). */
     public static class PlayerData {
         public String name; public String color; public String mode = "follow";
+        /** Its body colour (one of the 16 dyes or rainbow), when colorBody is on. */
+        public String body;
         public Map<String, int[]> places = new LinkedHashMap<>();
         public boolean bonded, awaitingName = true, hinted, away;
         /** UUID of this player's one companion allay; any other allay with the player's tag is a stray copy. */
@@ -160,14 +162,16 @@ public class Companions {
 
     public SimpleContainer bag(ServerPlayer p) {
         return bags.computeIfAbsent(p.getUUID(), u -> {
-            SimpleContainer c = new SimpleContainer(Math.max(1, Math.min(6, cfg.bagRows)) * 9);
+            int size = Math.max(1, Math.min(6, cfg.bagRows)) * 9;
+            SimpleContainer c = new SimpleContainer(Arms.bagSize(size / 9));   // its sword, shield and bow have a window of their own (Arms)
             Path f = dir.resolve("bags").resolve(u + ".dat");
             if (Files.exists(f)) {
                 try {
                     CompoundTag tag = NbtIo.readCompressed(f, NbtAccounter.unlimitedHeap());
-                    NonNullList<ItemStack> items = NonNullList.withSize(c.getContainerSize(), ItemStack.EMPTY);
+                    NonNullList<ItemStack> items = NonNullList.withSize(size, ItemStack.EMPTY);
                     ContainerHelper.loadAllItems(TagValueInput.create(ProblemReporter.DISCARDING, server.registryAccess(), tag), items);
-                    for (int i = 0; i < items.size(); i++) c.setItem(i, items.get(i));
+                    for (int i = 0; i < c.getContainerSize(); i++) c.setItem(i, items.get(i));
+                    arms.migrate(u, items, c);
                 } catch (Exception e) { AllayCompanions.LOG.error("Could not read bag {}", f, e); }
             }
             return c;
@@ -185,6 +189,7 @@ public class Companions {
                 NbtIo.writeCompressed(out.buildResult(), dir.resolve("bags").resolve(e.getKey() + ".dat"));
             } catch (Exception ex) { AllayCompanions.LOG.error("Could not save bag", ex); }
         }
+        arms.save();
     }
 
     public void shutdown() {
@@ -278,10 +283,21 @@ public class Companions {
         PlayerData d = pd(p);
         String low = text.trim().replaceFirst("^@\\s+", "@").toLowerCase(Locale.ROOT);
         if (low.startsWith("allay name ")) return true;
-        if (d.bonded && d.awaitingName && d.name == null) return low.split("\\s+").length <= 3;
+        if (d.bonded && d.awaitingName && d.name == null) return low.split("\\s+").length <= 6;
         if (d.name == null) return false;
-        String nm = d.name.toLowerCase(Locale.ROOT);
-        return low.startsWith("@" + nm) || (low.startsWith(nm) && (low.length() == nm.length() || !Character.isLetterOrDigit(low.charAt(nm.length()))));
+        return bodyFor(d.name.toLowerCase(Locale.ROOT), text) != null;
+    }
+    /** What you said to it, without its name; null when it wasn't for it. Its name first ("bruno, ..."), after a greeting
+     *  ("hey bruno ..."), last ("come here bruno"), or @name anywhere. A name in the middle of a sentence to someone else isn't. */
+    static String bodyFor(String nm, String text) {
+        String t = text.trim().replaceFirst("^@\\s+", "@");
+        String q = Pattern.quote(nm), w = "(?![\\p{L}\\d_])";
+        java.util.regex.Matcher m;
+        if ((m = Pattern.compile("(?iu)^@?" + q + w + "[\\s,:!]*").matcher(t)).find()) return t.substring(m.end());
+        if ((m = Pattern.compile("(?iu)^(hey|hi|hoi|hallo|hee|hej|yo|oi|dag|ey)[\\s,!]+@?" + q + w + "[\\s,:!]*").matcher(t)).find()) return t.substring(m.end());
+        if ((m = Pattern.compile("(?iu)[\\s,]+@?" + q + "[\\s?!.]*$").matcher(t)).find()) return t.substring(0, m.start()).trim();
+        if ((m = Pattern.compile("(?iu)(?<![\\p{L}\\d_])@" + q + w + "[\\s,:!]*").matcher(t)).find()) return (t.substring(0, m.start()) + " " + t.substring(m.end())).trim();
+        return null;
     }
     /** Chat hook: messages for your own companion stay between you and it (privateChat). Returns whether the line goes to everyone. */
     public boolean chatAllowed(ServerPlayer p, String text) {
@@ -378,6 +394,16 @@ public class Companions {
         Allay a = byId(d);
         if (a == null || a.level() != p.level() || hiding.containsKey(a.getUUID()) || a.distanceToSqr(p) > 40 * 40) return;
         listening.put(p.getUUID(), ticks + 60);
+        listenAt.put(p.getUUID(), p.position());
+    }
+    /** where you stood when it came to listen: walk away and it goes back to hovering around you */
+    final Map<UUID, net.minecraft.world.phys.Vec3> listenAt = new HashMap<>();
+    /** the player looks straight at the allay (within 24 blocks, nothing in between) */
+    static boolean looksAt(ServerPlayer p, Allay a, double dot) {
+        net.minecraft.world.phys.Vec3 to = a.position().add(0, 0.3, 0).subtract(p.getEyePosition());
+        double len = to.length();
+        if (len > 24 || len < 0.01) return false;
+        return p.getLookAngle().dot(to.scale(1 / len)) > dot && p.hasLineOfSight(a);
     }
     /** the hover in front of the player: a little ahead of the eyes, facing them, bobbing gently */
     void listenTick(ServerPlayer p, PlayerData d) {
@@ -390,6 +416,13 @@ public class Companions {
             if (a != null && !("stay".equals(d.mode) && d.stayAt != null) && !travel.droneWanted(p, a)) a.setNoAi(false);
             return;
         }
+        net.minecraft.world.phys.Vec3 at = listenAt.get(p.getUUID());
+        if (at != null && Math.hypot(p.getX() - at.x, p.getZ() - at.z) > 1.2) {   // you walk on: it lets go and follows
+            listening.remove(p.getUUID()); listenAt.remove(p.getUUID());
+            if (!travel.droneWanted(p, a)) a.setNoAi(false);
+            return;
+        }
+        if (looksAt(p, a, 0.93)) listening.put(p.getUUID(), Math.max(until, ticks + 20));   // you keep looking at it: it keeps listening
         net.minecraft.world.phys.Vec3 look = p.getLookAngle().multiply(1, 0, 1);
         look = look.lengthSqr() < 1e-4 ? new net.minecraft.world.phys.Vec3(0, 0, 1) : look.normalize();
         double tx = p.getX() + look.x * 1.8, ty = p.getEyeY() - 0.45 + Math.sin(ticks * 0.15) * 0.08, tz = p.getZ() + look.z * 1.8;
@@ -399,7 +432,8 @@ public class Companions {
         a.setNoAi(true);
         double dx = tx - a.getX(), dy = ty - a.getY(), dz = tz - a.getZ(), dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         float face = (float) Math.toDegrees(Math.atan2(-(p.getX() - tx), p.getZ() - tz));   // looking at the player
-        if (dist > 0.12) { if (!flyStep(a, tx, ty, tz, Math.min(dist, Math.max(0.25, dist * 0.3)), face)) safeTp(a, tx, ty, tz, p); }
+        if (dist > 14) safeTp(a, tx, ty, tz, p);
+        else if (dist > 0.12) { if (!flyStep(a, tx, ty, tz, Math.min(dist, Math.max(0.5, dist * 0.45)), face)) safeTp(a, tx, ty, tz, p); }
         a.setYRot(face); a.setYHeadRot(face); a.setYBodyRot(face);
     }
 
@@ -416,6 +450,10 @@ public class Companions {
     }
 
     public final Costume costume = new Costume(this);
+    public final ColourRig colourRig = new ColourRig(this);
+    public final Vultures vultures = new Vultures(this);
+    public final Tricks tricks = new Tricks(this);
+    public final Arms arms = new Arms(this);
 
     public void tick() {
         ticks++;
@@ -438,6 +476,8 @@ public class Companions {
             catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: error for {}", p.getName().getString(), e); }   // never crash the server
         }
         try { costume.tick(); } catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: outfit", e); }
+        try { vultures.tick(); } catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: vultures", e); }
+        try { colourRig.tick(); } catch (Exception e) { if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: coloured body", e); }
         if (SelfTest.active != null) SelfTest.active.tick(this);
     }
 
@@ -460,16 +500,38 @@ public class Companions {
         }
         if (p.isAlive() && !p.isSpectator()) {
             Allay da = byId(d);
-            if (da != null && travel.droneWanted(p, da) && !listening.containsKey(p.getUUID())) {   // listening to you: the drone flight waits
+            if (da != null && travel.droneWanted(p, da) && !listening.containsKey(p.getUUID()) && !tricks.active(da)) {   // listening to you: the drone flight waits
                 try { travel.droneTick(p, da); } catch (Exception e) { AllayCompanions.LOG.error("Allay Companions: drone flight", e); }
             }
+            if (da != null && cfg.tricks && colourRig.coloured(da)) {   // tricks belong to the companion body; wild allays stay vanilla
+                boolean idle = "follow".equals(d.mode) && !travel.droneWanted(p, da) && !listening.containsKey(p.getUUID())
+                    && !planting.containsKey(p.getUUID()) && !guides.containsKey(p.getUUID()) && !hiding.containsKey(da.getUUID())
+                    && da.level() == p.level() && d.quest != 2 && d.quest != 3 && !arms.busy(da);
+                if (!idle && cfg.devTools && ticks % 200 == 0) AllayCompanions.LOG.info("Allay Companions: not idle: mode={} drone={} listening={} planting={} guide={} hiding={} quest={} fighting={}",
+                        d.mode, travel.droneWanted(p, da), listening.containsKey(p.getUUID()), planting.containsKey(p.getUUID()), guides.containsKey(p.getUUID()), hiding.containsKey(da.getUUID()), d.quest, arms.busy(da));
+                try { tricks.tick(p, da, idle); } catch (Exception e) { AllayCompanions.LOG.error("Allay Companions: flight trick", e); }
+            }
         }
-        try { listenTick(p, d); } catch (Exception e) { listening.remove(p.getUUID()); }
+        if (p.isAlive() && !p.isSpectator()) {                    // every tick, not once a second: fighting and noticing you need to be quick
+            Allay fa = byId(d);
+            if (fa != null && fa.level() == p.level() && !planting.containsKey(p.getUUID()) && !hiding.containsKey(fa.getUUID())) {
+                if (arms.busy(fa) || ticks % 4 == 0) {           // looking for a monster 5x a second; once it fights, every tick
+                    try { arms.tick(p, fa); } catch (Exception e) { arms.stop(fa); if (ticks % 200 == 0) AllayCompanions.LOG.error("Allay Companions: sword", e); }
+                }
+                if (p.isShiftKeyDown() && !listening.containsKey(p.getUUID()) && looksAt(p, fa, 0.97)) startListening(p);   // look at it and crouch: it comes to you
+            }
+        }
+        Allay ta = byId(d);
+        if (ta == null || !tricks.active(ta))                       // mid-trick it finishes its trick first
+            try { listenTick(p, d); } catch (Exception e) { listening.remove(p.getUUID()); }
         if (!second) return;
         if (!p.isAlive() || p.isSpectator()) return;              // dead (respawn screen) or spectating: nothing to do
         recordTrail(p);
         spawnSpirits(p);
         sparkleSpirits(p);
+        if (d.bonded && quest.active()) {                         // the canyons come alive for everyone: vultures, the baby on its ledge, the caged allays
+            try { quest.wake(p); } catch (Exception e) { AllayCompanions.LOG.error("Allay Companions: quest", e); }
+        }
         if (!d.bonded) {
             if (quest.active()) {
                 try { quest.playerSecond(p); } catch (Exception e) { AllayCompanions.LOG.error("Allay Companions: quest", e); }
@@ -511,15 +573,16 @@ public class Companions {
         }
         if (hiding.containsKey(a.getUUID())) { hide(p, a); return; }
         if (planting.containsKey(p.getUUID())) return;   // busy planting: it flies its own route
-        if (a.isNoAi() && !("stay".equals(d.mode) && d.stayAt != null) && !travel.droneWanted(p, a)) a.setNoAi(false);   // e.g. left over from a restart while hiding
+        if (a.isNoAi() && !("stay".equals(d.mode) && d.stayAt != null) && !travel.droneWanted(p, a) && !tricks.active(a) && !arms.busy(a)) a.setNoAi(false);   // e.g. left over from a restart while hiding
         if (a.isInvulnerable()) a.setPermanentlyInvulnerable(false); // companions from older versions
         absorb(p, a);
+        arms.sync(p, a);
         double lim = travel.droneWanted(p, a) ? 64 : cfg.followDistance;
         if (!"stay".equals(d.mode) && a.distanceToSqr(p) > lim * lim) {
             safeTp(a, p.getX() + 1, p.getY() + 1.5, p.getZ() + 1, p);
         }
         unstick(a, p);
-        defend(p, a);
+        if (!arms.busy(a)) { defend(p, a); if (isPipBow(a.getMainHandItem())) arms.fightOn(p, a); }   // shooting: its shield comes out too                     // its sword in a fight; else its bow, only for itself
         if (d.autoLight && !planting.containsKey(p.getUUID()) && cfg.allowTorches) autoLightStep(p);
         if (!planting.containsKey(p.getUUID())) autoSortStep(p);
         if (cfg.dangerWarnings && System.currentTimeMillis() - lastWarn.getOrDefault(p.getUUID(), 0L) > 90_000) danger(p);
@@ -560,7 +623,48 @@ public class Companions {
         applyColor(p);
         run("execute at " + a.getStringUUID() + " run particle minecraft:heart ~ ~0.6 ~ 0.4 0.3 0.4 0 8");
         AllayCompanions.LOG.info("Allay Companions: {} befriended an allay", p.getName().getString());
-        say(p, "You found me! I will follow you from now on. What would you like to call me? Just type my name in chat.");
+        say(p, "You found me! I'll stay with you now. I don't have a name yet... what will you call me? Type one word in chat.");
+        run("title " + n(p) + " times 10 80 20");
+        run("title " + n(p) + " subtitle {\"text\":\"type one word in chat\",\"color\":\"gray\"}");
+        run("title " + n(p) + " title {\"text\":\"Name your allay\",\"color\":\"aqua\"}");
+    }
+
+    /** Naming: greetings and sentences are not names; a name is confirmed with yes/no first. */
+    final Map<UUID, String> pendingName = new HashMap<>();
+    final Map<UUID, Long> nameNag = new HashMap<>();
+    static final Pattern NOT_A_NAME = Pattern.compile("(?i)^(hi|hii+|hey|hello|hallo|hoi|heey|yo|sup|ok|okay|oke|yes|no|ja|nee|what|wat|why|how|huh|hm+|lol|thanks|thx|bedankt|dank|cool|nice|wow|help|allay|name|naam|you|jij|me|ik|hello there|good|goed)[.!?]*$");
+    static final Pattern YES = Pattern.compile("(?i)^(yes|yess|yep|yeah|ja|jep|jazeker|ok|oke|okay|sure|y|j|klopt|correct|precies)[.!]*$");
+    static final Pattern NO = Pattern.compile("(?i)^(no|nope|nee|neen|n|nah)[.!]*$");
+    void naming(ServerPlayer p, String text) {
+        String t = text.trim();
+        String pend = pendingName.get(p.getUUID());
+        if (pend != null && YES.matcher(t).matches()) { pendingName.remove(p.getUUID()); rename(p, pend); return; }
+        if (pend != null && NO.matcher(t).matches()) { pendingName.remove(p.getUUID()); say(p, "Okay! Then what will you call me? Just one word."); return; }
+        String cand = null;
+        Matcher rn = RENAME_Q.matcher(t);
+        if (rn.find()) cand = rn.group(1);
+        else if (t.matches("[A-Za-z0-9_-]{2,16}[.!]*") && !NOT_A_NAME.matcher(t).matches()) cand = t.replaceAll("[.!]+$", "");
+        if (cand == null) {
+            long now = System.currentTimeMillis();
+            if (now - nameNag.getOrDefault(p.getUUID(), 0L) > 8000) { nameNag.put(p.getUUID(), now);
+                say(p, NOT_A_NAME.matcher(t).matches() && !YES.matcher(t).matches() && !NO.matcher(t).matches()
+                        ? "Hi! But I still don't have a name... type just one word, like Lumi or Pip."
+                        : "I don't have a name yet! Type just one word, like Lumi or Pip."); }
+            return;
+        }
+        pendingName.put(p.getUUID(), cand);
+        say(p, cand + "? Is that my name? Type yes or no.");
+    }
+
+    /** The spawn egg: an allay comes out; it becomes your companion if you have none (no quest), else it is a free allay to befriend. */
+    public void hatch(ServerPlayer p, BlockPos at) {
+        var lv = (net.minecraft.server.level.ServerLevel) p.level();
+        Allay a = net.minecraft.world.entity.EntityTypes.ALLAY.create(lv, net.minecraft.world.entity.EntitySpawnReason.SPAWN_ITEM_USE);
+        if (a == null) return;
+        a.snapTo(at.getX() + 0.5, at.getY() + 0.2, at.getZ() + 0.5, p.getYRot() + 180, 0);
+        lv.addFreshEntity(a);
+        run("execute at " + a.getStringUUID() + " run particle minecraft:end_rod ~ ~0.5 ~ 0.3 0.3 0.3 0.02 12");
+        if (!pd(p).bonded) { if (quest != null) { PlayerData d = pd(p); if (d.quest < 4) d.quest = 4; } bond(p, a); }
     }
 
     void danger(ServerPlayer p) {
@@ -585,14 +689,34 @@ public class Companions {
         }
     }
 
+    final Map<UUID, Long> lastBagOpen = new HashMap<>();
     public void openBag(ServerPlayer p) {
+        lastBagOpen.put(p.getUUID(), System.currentTimeMillis());
         PlayerData d = pd(p);
         if (!d.bonded) { p.sendSystemMessage(Component.literal("You have no allay companion yet.")); return; }
         SimpleContainer c = bag(p);
         String title = (d.name == null ? "Allay" : d.name) + "'s bag";
-        int rows = c.getContainerSize() / 9;
-        p.openMenu(new SimpleMenuProvider((id, inv, pl) -> rows >= 6 ? ChestMenu.sixRows(id, inv, c) : ChestMenu.threeRows(id, inv, c),
-                Component.literal(title)));
+        p.openMenu(new SimpleMenuProvider((id, inv, pl) -> arms.bagMenu(id, inv, c), Component.literal(title)));
+    }
+
+    /** the running instance, for the swap-key mixin */
+    public static volatile Companions live;
+
+    /** Crouch and press your swap-hands key (F): its gear window opens (your hands stay as they were). */
+    public boolean swapKey(ServerPlayer p) {
+        if (!p.isShiftKeyDown() || !pd(p).bonded || companion(p).isEmpty()) return false;
+        openGear(p);
+        p.inventoryMenu.sendAllDataToRemote();                       // your game may have swapped your hands already: put them right
+        return true;
+    }
+
+    /** Its sword, shield and bow in a window of their own. */
+    public void openGear(ServerPlayer p) {
+        PlayerData d = pd(p);
+        if (!d.bonded) { p.sendSystemMessage(Component.literal("You have no allay companion yet.")); return; }
+        SimpleContainer g = arms.gear(p);
+        String title = (d.name == null ? "Allay" : d.name) + "'s sword, shield and bow";
+        p.openMenu(new SimpleMenuProvider((id, inv, pl) -> arms.gearMenu(id, inv, g), Component.literal(title)));
     }
 
     int count(SimpleContainer c, net.minecraft.world.item.Item item) {
@@ -612,6 +736,7 @@ public class Companions {
     }
 
     // ------------------------------------------------------------------ talking
+    static final Pattern TRICK_Q = Pattern.compile("\\b(tricks?|trucj\\w*|kunstje\\w*|looping|salto|spiraal|spiral|figure.?eight|achtje|loop the loop)\\b");
     static final Pattern BAG_Q = Pattern.compile("\\b(bag|backpack|inventory|tas|rugzak|inventaris|open)\\b");
     static final Pattern RENAME_Q = Pattern.compile("(?i)(?:\\bname to|call you|your name is|your new name is|you are called|you're called|rename you(?:rself)?(?: to)?|rename to|name you|"
             + "noem (?:je|jou)(?:zelf)?(?: voortaan| nu)?|je heet(?: voortaan| nu)?|jouw naam is|je naam is|naam (?:naar|in)|heet voortaan)\\s+([A-Za-z0-9_-]{2,16})");
@@ -648,12 +773,12 @@ public class Companions {
         String low = text.toLowerCase(Locale.ROOT).trim();
         if (low.startsWith("allay name ")) { rename(p, text.trim().substring(11)); return; }
         if (d.bonded && d.awaitingName && d.name == null) {
-            if (text.trim().split("\\s+").length <= 3) { rename(p, text.trim()); return; }
+            if (text.trim().split("\\s+").length <= 6) { naming(p, text); return; }
         }
         if (d.name == null) return;
         String nm = d.name.toLowerCase(Locale.ROOT);
-        if (!(low.startsWith(nm) || low.startsWith("@" + nm))) return;
-        String body = text.trim().substring(nm.length() + (low.startsWith("@") ? 1 : 0)).replaceFirst("^[\\s,:!]+", "");
+        String body = bodyFor(nm, text);
+        if (body == null) return;
         if (body.isEmpty()) body = "hi";
         startListening(p);                                     // spoken to: first it comes to hover in front of you
         String lb = body.toLowerCase(Locale.ROOT);
@@ -770,6 +895,22 @@ public class Companions {
                     try { act(p, ao); } catch (Exception ex) { AllayCompanions.LOG.warn("action failed {}", e, ex); }
                 }
             }
+            boolean tricked = res.has("actions") && res.get("actions").isJsonArray() && res.getAsJsonArray("actions").asList().stream()
+                    .anyMatch(e -> e.isJsonObject() && e.getAsJsonObject().has("type") && "trick".equals(e.getAsJsonObject().get("type").getAsString()));
+            if (!tricked && TRICK_Q.matcher(q.toLowerCase(Locale.ROOT)).find()) doTrick(p, q);   // "do a trick": it asked for one, so it flies one
+            // the small model sometimes says "pink it is!" but forgets the colour action: the player named one colour and it agreed
+            boolean coloured = res.has("actions") && res.get("actions").isJsonArray() && res.getAsJsonArray("actions").asList().stream()
+                    .anyMatch(e -> e.isJsonObject() && e.getAsJsonObject().has("type") && "color".equals(e.getAsJsonObject().get("type").getAsString()));
+            if (!coloured && res.has("say")) {
+                String sayL = res.get("say").getAsString().toLowerCase(Locale.ROOT);
+                java.util.Set<String> named = new java.util.LinkedHashSet<>();
+                String hit = null;
+                for (String w : q.toLowerCase(Locale.ROOT).split("[^\\p{L}_]+")) {
+                    String c0 = COLORS.containsKey(w) ? w : COLOR_WORDS.get(w);
+                    if (c0 != null) { named.add(c0); if (sayL.contains(w)) hit = w; }
+                }
+                if (named.size() == 1 && hit != null) setColor(p, hit);
+            }
         }));
     }
 
@@ -864,6 +1005,7 @@ public class Companions {
             case "auto_light" -> setAutoLight(p, !a.has("on") || a.get("on").getAsBoolean());
             case "bag_contents" -> bagContents(p);
             case "color" -> setColor(p, str(a, "color", "none"));
+            case "trick" -> doTrick(p, str(a, "asked", null));
             default -> { }
         }
     }
@@ -934,16 +1076,38 @@ public class Companions {
         } else if (fits(sl, a, s[0], s[1] + Math.sin(ticks * 0.1) * 0.15, s[2])) a.snapTo(s[0], s[1] + Math.sin(ticks * 0.1) * 0.15, s[2], a.getYRot(), 0);   // gentle hover
     }
 
+    /** A flight trick on request: right away, where there is room for one. */
+    public void doTrick(ServerPlayer p, String asked) {
+        boolean nl = asked != null && DUTCH_Q.matcher(asked.toLowerCase(Locale.ROOT)).find();
+        Allay a = companion(p).orElse(null);
+        if (a == null) return;
+        if (!colourRig.coloured(a)) { say(p, nl ? "Trucjes kan ik hier niet, sorry!" : "I can't do tricks here, sorry!"); return; }
+        if (tricks.active(a)) return;
+        listening.remove(p.getUUID()); listenAt.remove(p.getUUID());     // it heard you: off it goes
+        if (!tricks.startAsked(p, a)) say(p, nl ? "Hier is te weinig ruimte, zoek wat open lucht voor me!" : "Not enough room here, find me some open sky!");
+    }
+
     public void setColor(ServerPlayer p, String word) {
         PlayerData d = pd(p);
-        String w = word.toLowerCase(Locale.ROOT).trim().replace(' ', '_');
-        if (Set.of("none", "off", "uit", "normal", "geen").contains(w)) d.color = null;
+        String w = word.toLowerCase(Locale.ROOT).trim().replace(' ', '_').replace('-', '_');
+        AllayCompanions.LOG.info("Allay Companions: colour '{}' for {}", word, p.getName().getString());
+        // "rainbow colours", "all the colours", "full colour", "regenboogkleuren": the rainbow
+        if (w.matches(".*(rainbow|regenboog|multi_?colou?r|all_(the_)?colou?rs|alle_kleuren|full_colou?r|kleurrijk|colou?rful|bont).*")) w = "rainbow";
+        w = w.replaceAll("^(the_|de_|het_|your_|je_|jouw_|my_|mijn_|own_|eigen_)+", "").replaceAll("_?(colou?rs?|kleuren|kleur|ish|achtig)$", "");
+        if (w.isEmpty() || Set.of("none", "off", "uit", "normal", "normaal", "geen", "no", "nothing", "remove", "weg", "standard", "standaard", "default", "vanilla",
+                "original", "origineel", "oorspronkelijk", "plain", "gewoon", "reset", "own", "eigen", "allay", "back", "terug").contains(w)) { d.color = null; d.body = null; }
         else {
+            String dye = Costume.dye(w);
             String c = COLORS.containsKey(w) ? w : COLOR_WORDS.get(w);
+            if (c == null && dye != null) c = Map.ofEntries(Map.entry("white", "white"), Map.entry("light_gray", "gray"), Map.entry("gray", "dark_gray"), Map.entry("black", "black"),
+                    Map.entry("brown", "gold"), Map.entry("red", "red"), Map.entry("orange", "gold"), Map.entry("yellow", "yellow"), Map.entry("lime", "green"),
+                    Map.entry("green", "dark_green"), Map.entry("cyan", "dark_aqua"), Map.entry("light_blue", "aqua"), Map.entry("blue", "blue"),
+                    Map.entry("purple", "dark_purple"), Map.entry("magenta", "light_purple"), Map.entry("pink", "light_purple"), Map.entry("rainbow", "light_purple")).get(dye);
             if (c == null) for (String k : COLOR_WORDS.keySet())      // "rosy", "pinky", "groenig": close enough to a word we know
                 if (w.length() >= 4 && k.length() >= 4 && (w.startsWith(k.substring(0, k.length() - 1)) || k.startsWith(w.substring(0, w.length() - 1)))) { c = COLOR_WORDS.get(k); break; }
             if (c == null) { say(p, "I don't know the colour " + w + ". Try pink, gold, green, aqua, red, purple..."); return; }
             d.color = c;
+            d.body = ColourRig.dyeOf(w, c);
         }
         saveData(); applyColor(p);
     }
@@ -1261,6 +1425,7 @@ public class Companions {
                             }
                         }
                         chest.setChanged();
+                        a.swing(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);   // reaches in, like a player would
                         if (moved > 0) { j.done += sp.feature().equals("sort") ? moved : 0; j.chests++; }
                         run(String.format(Locale.ROOT, "execute in %s run playsound minecraft:block.chest.open neutral @a %.1f %.1f %.1f 0.6 1.2", dim, tx, sp.pos().getY() + 0.5, tz));
                         run(String.format(Locale.ROOT, "execute in %s run particle minecraft:end_rod %.2f %.2f %.2f 0.3 0.3 0.3 0.03 6", dim, tx, sp.pos().getY() + 1.0, tz));
@@ -1290,6 +1455,7 @@ public class Companions {
                         chest.setChanged();
                     }
                     j.done = moved;
+                    a.swing(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
                     a.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                     run(String.format(Locale.ROOT, "execute in %s run playsound minecraft:block.chest.close neutral @a %.1f %.1f %.1f 1 1", dim, tx, sp.pos().getY() + 0.5, tz));
                     run(String.format(Locale.ROOT, "execute in %s run particle minecraft:end_rod %.2f %.2f %.2f 0.3 0.3 0.3 0.03 10", dim, tx, sp.pos().getY() + 1.0, tz));
@@ -1305,6 +1471,7 @@ public class Companions {
                     lv.setBlockAndUpdate(sp.pos(), wf != null
                             ? net.minecraft.world.level.block.Blocks.WALL_TORCH.defaultBlockState().setValue(net.minecraft.world.level.block.WallTorchBlock.FACING, wf)
                             : net.minecraft.world.level.block.Blocks.TORCH.defaultBlockState());
+                    a.swing(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
                     a.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                     run(String.format(Locale.ROOT, "execute in %s run playsound minecraft:block.wood.place neutral @a %.1f %.1f %.1f 1 1.2", dim, tx, sp.pos().getY() + 0.5, tz));
                     run(String.format(Locale.ROOT, "execute in %s run particle minecraft:flame %.2f %.2f %.2f 0.15 0.2 0.15 0.01 8", dim, tx, sp.pos().getY() + 0.7, tz));
@@ -2130,6 +2297,7 @@ public class Companions {
                 return "given";
             }
             case "bag" -> { openBag(p); return "bag opened"; }
+            case "gear" -> { openGear(p); return "gear opened"; }
             case "swing" -> { p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.component.SwingAnimation.DEFAULT, true); return "swung"; }
             default -> { return "unknown demo " + what; }
         }
@@ -2146,6 +2314,8 @@ public class Companions {
         if (e instanceof net.minecraft.world.entity.player.Player && src.getDirectEntity() != null && src.getDirectEntity().entityTags().contains("ac_arrow")) return false;   // its arrows never hurt players
         if (!isCompanion(e)) return true;
         if (hiding.containsKey(e.getUUID())) return false;
+        ServerPlayer holder = server.getPlayerList().getPlayers().stream().filter(p -> isCompanionOf((Allay) e, p)).findFirst().orElse(null);
+        if (arms.blocks(holder, (Allay) e, src, 1f)) return false;
         if (src.getEntity() instanceof net.minecraft.world.entity.player.Player) return false;
         if (src.is(net.minecraft.tags.DamageTypeTags.IS_FIRE)) return false;
         if (src.is(net.minecraft.world.damagesource.DamageTypes.IN_WALL) || src.is(net.minecraft.world.damagesource.DamageTypes.CRAMMING)) {
@@ -2274,6 +2444,11 @@ public class Companions {
             bow.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(t));
             a.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, bow);
         }
+        arrow(p, a, target, 2.5);
+    }
+
+    /** An arrow from the allay at a monster: its own, so the monster gets angry at the allay, not at you. */
+    void arrow(ServerPlayer p, Allay a, net.minecraft.world.entity.LivingEntity target, double dmg) {
         double sx = a.getX(), sy = a.getY() + 0.5, sz = a.getZ();
         double tx = target.getX(), ty = target.getY() + target.getBbHeight() * 0.6, tz = target.getZ();
         double dx = tx - sx, dy = ty - sy, dz = tz - sz, dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -2284,8 +2459,8 @@ public class Companions {
         double vx = dx / len * speed, vy = dy / len * speed, vz = dz / len * speed;
         int[] u = UUIDUtil.uuidToIntArray(a.getUUID());      // its own arrows: the mob stays angry at the allay, not at you
         a.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, target.position());
-        run(String.format(Locale.ROOT, "execute in %s run summon minecraft:arrow %.2f %.2f %.2f {Motion:[%.3f,%.3f,%.3f],pickup:0b,damage:2.5d,Owner:[I;%d,%d,%d,%d],Tags:[\"ac_arrow\"]}",
-                p.level().dimension().identifier(), sx + dx / dist * 0.9, sy + dy / dist * 0.9, sz + dz / dist * 0.9, vx, vy, vz, u[0], u[1], u[2], u[3]));
+        run(String.format(Locale.ROOT, "execute in %s run summon minecraft:arrow %.2f %.2f %.2f {Motion:[%.3f,%.3f,%.3f],pickup:0b,damage:%.1fd,Owner:[I;%d,%d,%d,%d],Tags:[\"ac_arrow\"]}",
+                p.level().dimension().identifier(), sx + dx / dist * 0.9, sy + dy / dist * 0.9, sz + dz / dist * 0.9, vx, vy, vz, dmg, u[0], u[1], u[2], u[3]));
         run(String.format(Locale.ROOT, "execute in %s run playsound minecraft:entity.skeleton.shoot neutral @a %.1f %.1f %.1f 0.7 1.6",
                 p.level().dimension().identifier(), sx, sy, sz));
     }

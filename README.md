@@ -1,91 +1,59 @@
 # Allay Companions
 
-**Find a spirit. Earn a friend.**
+Find a spirit allay, befriend it, give it a name — and talk to it.
 
-Every world keeps a few small lights. In this one, they are allays, and someone has taken them away.
+Allay Companions turns the allay into a real survival companion. It follows you, carries a double-chest bag,
+guides you to places, finds villages and biomes, lights up dark areas, warns you about monsters and can make
+the land around you a little more beautiful. You talk to it in normal chat, in your own words and your own language.
 
-**Allay Companions** turns the allay into a real companion: one that follows you, talks with you, carries your things, guards you and always knows the way home. But a friend like that is not handed out. You earn it.
+**Fully server-side.** Players join with a vanilla client — no client mod, no resource pack.
 
-It is fully **server-side**. Players join with a normal Minecraft client, no mod needed.
+## Finding your companion
+- Server owners place *spirit allays* in the world (`/allaycompanions spirits here` where you stand, or a list in the config
+  and `/allaycompanions spirits place`). They float still and glitter softly, visible from far away.
+- Give one an item (right-click, the normal allay way). It bonds with you and asks for a name: type it in chat.
+- Wild allays (pillager outposts, woodland mansions) can be befriended the same way.
+- Every player can have one companion. It waits when you log out and flies back when you return.
 
-Download: [Modrinth](https://modrinth.com/mod/allay-companions) · [CurseForge](https://www.curseforge.com/minecraft/mc-mods/allay-companions)
+## Talking
+Start a chat message with its name: `Pip, take me home`, `Pip, zoek een dorp`, `Pip, how do I make a bed?`
 
----
+| Ask for | It does |
+|---|---|
+| remember / forget / list places | saves your position under a name |
+| guide me to … | flies ahead with a trail of light, distance in the action bar |
+| find a village / desert / mansion … | locates it and guides you there |
+| light up this area / a torch | places torches on dark ground: yours first, then from its bag |
+| collect oak logs (any item) | picks up dropped items of that kind into its bag |
+| open your bag | opens a 54-slot double chest (also: sneak + right-click your allay, or `/companion bag`) |
+| make it prettier | flowers, grass or trees — only on natural grass, never next to builds |
+| make yourself pink | coloured glow and sparkle trail (16 colours) |
+| stay / follow / come | |
 
-## The road to your companion
+It knows the **real recipes of your server**, read from the game data at startup — including modded recipes —
+so crafting answers are correct instead of guessed.
 
-**The canyons.** New worlds grow deep, green canyons through tall white massifs: layered limestone walls with ivy and moss, ledges full of bushes, and a turquoise river at the bottom that always stays at sea level. They generate with the world, so they are simply there to be found.
+## The brain
+- **Ollama** (local, free, private): set `llmProvider` to `ollama`, `llmUrl` to `http://127.0.0.1:11434/api/chat`,
+  `llmModel` to e.g. `qwen2.5` (7B recommended).
+- **Any OpenAI-compatible API**: `llmProvider: openai`, the `/v1/chat/completions` URL, model and `llmApiKey`.
+- **None**: `llmProvider: none` — simple keyword rules (bag, stay, follow, come, light, find village, places, recipes).
+If the model is slow or down, the rules take over automatically.
 
-**The gorge villages.** Most canyons hide a small village: wooden cliff houses on rough rock ledges, each with a veranda, a door, a bed and its own villager, joined by sagging rope bridges high above the water. You can walk from house to house without a single jump. Their wood follows the land around the canyon (spruce, oak, birch, cherry, jungle, acacia, dark oak or mangrove).
+## Commands
+- `/companion` status · `/companion name <name>` · `/companion bag` · `/companion color <colour|none>` · `/companion places` · `/companion stay|follow`
+- Admin: `/allaycompanions reload` · `/allaycompanions spirits place|here`
 
-**The spirits.** Somewhere in those walls, spirit allays hide, glittering softly. Find one and it asks the same thing every time: *free us from the Wizard.*
+## Config — `config/allay_companions.json`
+LLM settings, feature switches (`allowFetch`, `allowLocate`, `allowTorches`, `allowBeautify`, `dangerWarnings`),
+`bagRows` (1–6), `followDistance`, `bondRadius`, the first-join hint text and the spirit spots.
 
-**The villages.** Walk into a gorge village and the villagers tell you the same story: the quest starts for that gorge.
+For modpacks (all off or unchanged by default, so a plain install plays the same as before):
+`canyonSpacing` (how far apart new canyons are planned, 3000–14000, default 7500), `canyonVariety` (new canyons take
+the rock of their climate: limestone, red rock, sandstone or granite) and `terraceBuildings` / `terraceShare` /
+`terraceTemplates` (some cliff houses in a gorge village become a wooden building on a wooden terrace: a tavern, a
+watchtower, a crane house, or wooden structure templates of other mods listed by id, rebuilt in the village's wood).
 
-**The vultures.** Griffon vultures circle the rim. Only they know where the Wizard hides. One of their chicks has fallen onto a ledge. Carry it back to the nest and the vultures soar to the snowy peak, where the magic wall in front of a cave breaks.
+Data is stored in the world folder: `allay_companions/players.json` and one bag file per player.
 
-**The Wizard of the Gorge.** He waits in an ice cave at the top. He splits into copies, and he gets stronger with every player who comes along. Find the real one and strike true.
-
-**Your companion.** When he falls, the freed allays sing, and one of them chooses you.
-
----
-
-## What your allay does
-
-Talk to it in chat by starting with its name: *"Pip, follow me"*, *"Pip, where is diamond level?"*
-
-- **It listens.** When you speak to it, it flies in front of you, faces you and answers.
-- **It follows you**, also over long distances, and it can wait at home or at any spot you give it.
-- **It carries a bag** the size of a double chest, which you can open anywhere.
-- **It gathers** what you drop and sorts its bag into your chest room by sign (Wood, Ores, Food, Stone...).
-- **It guides you** to places it remembers, or to villages and biomes it finds for you.
-- **It lights the way**: torches in the dark, or a torch path all the way home.
-- **It warns you** when monsters come near, and it draws one away with its own little bow.
-- **It chops trees**, replants a sapling and helps with strip mining.
-- **It's yours**: give it a name, and a colour.
-
-It talks through a **local AI model** (Ollama) or any **OpenAI-compatible** service. Without one, it understands the most common requests through built-in rules, in English and Dutch. Out of the box it only looks for Ollama on the server itself (127.0.0.1); nothing is sent anywhere else unless the server owner configures an outside service.
-
----
-
-## A world that pushes back, fairly
-
-So the grind stays fair, the rest of the world got smarter too (**Byxin Minds**):
-
-- **Zombies hunt as a squad**: some come at you head on, others go around the side, until the ring closes.
-- **Skeletons** keep their distance and spread out to find a clear shot.
-- **A creeper waits** while you watch it. Look away, and it comes.
-- **Villagers look after each other**: hurt one and they flee together while the golem comes.
-- **Raids come as an army.** They gather, take on the golem first, hold a line of crossbows and keep their casters safe behind.
-- **Herds remember**: strike one cow and they all run.
-- **Every hostile mob thinks for itself**, in the Nether and the End too: piglins, hoglins, blazes, ghasts, endermen, shulkers, phantoms, slimes, vexes, and even the bosses. We won't spoil how.
-- **Iron golems are real guardians**: stronger, smarter about which raider to take first, and never lured away from their village. A golem only turns on you if you hurt a villager or the golem itself. **Iron farms still work**: in lava a golem goes down in seconds and drops its iron as usual.
-
-Monsters have fair senses (sight, sound and scent), and **mobs never break or place blocks.**
-
----
-
-## Requirements
-
-- Minecraft **26.3**, Fabric Loader **0.20+**, **Fabric API**, Java **25**
-- Server-side only. Players need no mod.
-- Optional: **Polymer** (polymer-resource-pack) for the vulture models, sent to players automatically
-- Optional: an AI model for free conversation, either Ollama on the server or an OpenAI-compatible API key
-
-## Configuration
-
-Everything lives in `config/allay_companions.json`: the AI provider and model, whether new players need the quest (`questRequired`), whether canyons generate (`generateGorges`), whether they get villages (`gorgeVillages`), Byxin Minds on or off (`mindsEnabled`) and its range, bag size, follow distance, which helpers are allowed (fetching, locating, torches, defending) and more. After editing, run `/allaycompanions reload`.
-
-Player commands: `/companion name <name>`, `/companion bag`, `/companion color <color>`, `/companion places`, `/companion stay`, `/companion follow`. Or simply talk to it.
-
-## Building
-
-```
-./gradlew build
-```
-
-The jar lands in `build/libs/`. Requires JDK 25.
-
-## License
-
-MIT, see [LICENSE](LICENSE). Made by Studio Drikus.
+Requires Fabric Loader and Fabric API. Minecraft 26.3. MIT licence — © 2026 Studio Drikus.

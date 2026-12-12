@@ -1,0 +1,1 @@
+{"textures":{"t":"allay_companions:item/rig_eyes","particle":"allay_companions:item/rig_eyes"},"elements":[{"from":[5.5,8,5.48],"to":[10.5,13,5.48],"faces":{"north":{"uv":[2.5,2.5,5.0,5.0],"texture":"#t"}}},{"from":[5.5,8,5.48],"to":[10.5,13,5.48],"faces":{"south":{"uv":[5.0,2.5,2.5,5.0],"texture":"#t"}}}]}

@@ -171,12 +171,12 @@ public final class GorgeStructure extends Structure {
             // ---- the Wizard's lair: an ice cave inside the snowy top of the peak
             for (int x = lx - R - 1; x <= lx + R + 1; x++) for (int z = lz - R - 1; z <= lz + R + 1; z++) for (int y = y0 - 1; y <= y0 + 7; y++) {
                 boolean shell = x == lx - R - 1 || x == lx + R + 1 || z == lz - R - 1 || z == lz + R + 1 || y == y0 + 7;
-                if (y == y0 - 1) set(lv, bb, x, y, z, ((x + z) & 3) == 0 ? Blocks.BLUE_ICE.defaultBlockState() : Blocks.PACKED_ICE.defaultBlockState());
+                if (y == y0 - 1) set(lv, bb, x, y, z, ((x + z) & 3) == 0 ? Blocks.PACKED_ICE.defaultBlockState() : Blocks.SNOW_BLOCK.defaultBlockState());   // a snow floor you can stand on, ice only in streaks
                 else if (shell) set(lv, bb, x, y, z, Blocks.PACKED_ICE.defaultBlockState());
                 else set(lv, bb, x, y, z, Blocks.AIR.defaultBlockState());
             }
             set(lv, bb, lx, y0 - 1, lz, Blocks.LODESTONE.defaultBlockState());
-            for (int[] k : new int[][]{{-6, -6}, {6, -6}, {-6, 6}, {6, 6}})
+            for (int[] k : new int[][]{{-6, -6}, {6, -6}, {-6, 6}, {6, 6}, {0, -6}, {0, 6}, {-6, 0}, {6, 0}, {-3, -3}, {3, 3}, {-3, 3}, {3, -3}})   // lit all round: no dark corners for creepers
                 set(lv, bb, lx + k[0], y0 + 5, lz + k[1], Blocks.SOUL_LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
             // the tunnel out to the mountainside, sealed near its mouth by a magic wall of crying obsidian
             for (int s = R + 1; s <= tl + 1; s++) for (int w = -1; w <= 1; w++) {

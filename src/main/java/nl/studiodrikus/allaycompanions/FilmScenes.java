@@ -248,7 +248,7 @@ final class FilmScenes {
         }
         // the gorge as a player finds it: baby on the ledge, spirit at the nest, griffon vultures in the thermals
         if (!s.ready) q.prepare(s);
-        else if (level.getEntitiesOfClass(net.minecraft.world.entity.Display.ItemDisplay.class, new AABB(s.center).inflate(300, 400, 300), e -> e.entityTags().contains("acv_bird")).isEmpty()) q.vultures(level, s);
+        else if (c.vultures.count(level, s) == 0) q.vultures(level, s);
         q.sealEntrance(level, s, true);
         q.rebuildCages(level, s);
         if (!fight) return "lair at " + s.lair.toShortString() + " facing " + s.dx + " " + s.dz;

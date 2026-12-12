@@ -48,7 +48,7 @@ final class Travel {
     // ---------------------------------------------------------------- state
     static final class Drone {
         List<Vec3> path = new ArrayList<>();
-        BlockPos planGoal; int replanIn, noPath, stuck, teleports; double best = 1e9; Vec3 hover; int hoverAge;
+        BlockPos planGoal; int replanIn, noPath, stuck, teleports; double best = 1e9; Vec3 hover; int hoverAge, focus;
         Vec3 forced; int forcedAge;                                  // guide: where to hover instead (ahead of the player)
         boolean openedDoor;
     }
@@ -203,19 +203,50 @@ final class Travel {
         ServerLevel lv = (ServerLevel) p.level();
         if (st.forced != null && st.forcedAge++ < 20) return st.forced;
         st.forced = null;
-        if (st.hover != null && st.hoverAge++ < 10 && st.hover.distanceTo(p.position()) < 4.8 && fitsAt(lv, st.hover.x, st.hover.y, st.hover.z)) return st.hover;
+        // You look at it: it stops where it is, and the longer you keep looking, the closer it comes, until it hovers in front of you.
+        Vec3 eye0 = p.getEyePosition(), toA = a.getEyePosition().subtract(eye0);
+        double dA = toA.length();
+        boolean looked = dA < 10 && toA.scale(1 / Math.max(1e-6, dA)).dot(p.getLookAngle()) > 0.97;
+        st.focus = looked ? st.focus + 1 : Math.max(0, st.focus - 3);
+        if (st.focus > 0) {
+            if (st.hover == null) st.hover = a.position();
+            if (st.focus > 15) {                                       // after a moment it drifts in, a little each tick
+                Vec3 look = p.getLookAngle().multiply(1, 0, 1);
+                look = look.lengthSqr() < 1e-4 ? new Vec3(0, 0, 1) : look.normalize();
+                Vec3 front = new Vec3(p.getX() + look.x * 1.8, p.getEyeY() - 0.45, p.getZ() + look.z * 1.8);
+                double k = Math.min(1, (st.focus - 15) / 60.0) * 0.08;
+                Vec3 v = st.hover.add(front.subtract(st.hover).scale(k));
+                if (fitsAt(lv, v.x, v.y, v.z)) st.hover = v;
+            }
+            st.hoverAge = 0;
+            return st.hover;
+        }
+        // A spot in the world, not on the player's back: turning around must not swing the allay round with you. It keeps its spot
+        // while you stay near it, and only picks a new one when you walk off, the spot gets blocked, or it hangs right in your view.
+        if (st.hover != null && st.hover.distanceTo(p.position()) < 4.8 && st.hover.distanceTo(p.position()) > 1.0
+                && fitsAt(lv, st.hover.x, st.hover.y, st.hover.z) && !inView(p, st.hover)) return st.hover;
         double yaw = Math.toRadians(p.getYRot());
         double fx = -Math.sin(yaw), fz = Math.cos(yaw), rx = -Math.cos(yaw), rz = -Math.sin(yaw);
         double[][] cand = {{1.6, 1.4, 1.8}, {-1.6, 1.4, 1.8}, {0, 2.2, 1.4}, {0, 0.6, 2.3}, {1.3, 0.3, 0.9}, {-1.3, 0.3, 0.9}, {0, 1.4, 0.7}, {0.9, -0.9, 0.7}, {-0.9, -0.9, 0.7}, {0, -1.2, 0.2}};
         Vec3 eye = p.getEyePosition();
-        for (double[] k : cand) {
+        Vec3 best = null; double bd = 1e9; int bt = 9;                 // the best tier first (the high spots), then the one nearest to the allay
+        for (int ci = 0; ci < cand.length; ci++) { double[] k = cand[ci]; int tier = ci < 4 ? 0 : ci < 7 ? 1 : 2;
             Vec3 v = new Vec3(p.getX() + rx * k[0] - fx * k[1], p.getY() + k[2], p.getZ() + rz * k[0] - fz * k[1]);
-            if (!fitsAt(lv, v.x, v.y, v.z)) continue;
+            if (!fitsAt(lv, v.x, v.y, v.z) || inView(p, v)) continue;
             if (lv.clip(new ClipContext(eye, v.add(0, 0.3, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) continue;
-            st.hover = v; st.hoverAge = 0; return v;
+            double dd = v.distanceToSqr(a.position());
+            if (tier < bt || (tier == bt && dd < bd)) { bt = tier; bd = dd; best = v; }
         }
+        if (best != null) { st.hover = best; st.hoverAge = 0; return best; }
         st.hover = new Vec3(p.getX(), p.getY() + 1.1, p.getZ()); st.hoverAge = 0;     // tight spot: right by your head
         return st.hover;
+    }
+
+    /** Hanging in the middle of what you look at, close by: there it gets in the way of building and fighting. */
+    static boolean inView(ServerPlayer p, Vec3 v) {
+        Vec3 to = v.subtract(p.getEyePosition());
+        double d = to.length();
+        return d < 3.5 && to.scale(1 / Math.max(1e-6, d)).dot(p.getLookAngle()) > 0.88;   // within ~28 degrees of the crosshair
     }
 
     void droneTick(ServerPlayer p, Allay a) {

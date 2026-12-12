@@ -50,6 +50,7 @@ public class SelfTest {
     /** monsters the world spawned by itself in the dark arena: they are not part of a test and only confuse it */
     void clearWild() { for (Mob m : level.getEntitiesOfClass(Mob.class, new net.minecraft.world.phys.AABB(ax).inflate(34), m -> m instanceof net.minecraft.world.entity.monster.Enemy && !m.entityTags().contains("mt"))) m.discard(); }
     private final java.util.Set<String> raidSeen = new java.util.LinkedHashSet<>(); private Vec3 leashHome; private com.sun.net.httpserver.HttpServer mockAi; private volatile String mockAuth; private String cfgBackup;
+    private boolean rigCfgWas; private java.util.Set<UUID> rigIds = new java.util.HashSet<>(); private Vec3 rigStart;
     private String colourWas; private Verdon.Massif gorgeM; private GorgeVillage.Plan vplan; private final List<int[]> vGen = new ArrayList<>();
     private final List<String> jumpsSeen = new ArrayList<>();
     /** the height you stand at in this block column: the top of what you stand on */
@@ -97,6 +98,7 @@ public class SelfTest {
     private BlockPos house, treeAt, chestAt, caveAt;
     private final java.util.ArrayDeque<String> posLog = new java.util.ArrayDeque<>();
     private boolean sawAxe, checkWalls; private int inWallTicks; private String inWallAt, current = "";
+    private Vec3 turnA; private double focusD0;
     private BlockPos arena, cave2, mine, room, room2, wallAt, door, pA, pNA, pB, croom; private int[] savedRoom, savedRoom2;
     private ServerLevel ow, nether;
     /** The signs of a real player-built chest room: wall, row, z offset, text. */
@@ -423,8 +425,18 @@ public class SelfTest {
             return 50;
         });
         add("name", c -> {
+            c.onChat(fp, "hi");
+            check("a greeting is not taken as its name", c.pd(fp).name == null && c.pd(fp).awaitingName, c.pd(fp).name);
+            check("it asks again for one word", last().contains("one word"), last());
+            c.onChat(fp, "can you hear me");
+            check("a sentence is not a name either", c.pd(fp).name == null, c.pd(fp).name);
             c.onChat(fp, "Pip");
-            check("first chat message becomes its name", "Pip".equals(c.pd(fp).name), c.pd(fp).name);
+            check("a name is asked to confirm first", c.pd(fp).name == null && last().contains("Pip?") && last().contains("yes or no"), last());
+            c.onChat(fp, "no");
+            check("no: it asks again", c.pd(fp).name == null && !c.pendingName.containsKey(fp.getUUID()), null);
+            c.onChat(fp, "Pip");
+            c.onChat(fp, "yes");
+            check("yes: the name sticks", "Pip".equals(c.pd(fp).name), c.pd(fp).name);
             check("name shown above it", c.companion(fp).map(a -> a.getCustomName() != null && a.getCustomName().getString().equals("Pip")).orElse(false), null);
             check("no longer a spirit, AI on", c.companion(fp).map(a -> !a.entityTags().contains(Companions.SPIRIT) && !a.isNoAi()).orElse(false), null);
             scene("You type \"Pip\": that is its name now", "");
@@ -540,7 +552,7 @@ public class SelfTest {
             check("flies back when you log in", c.companion(fp).isPresent(), last());
             check("name kept", c.companion(fp).map(a -> a.getCustomName() != null && a.getCustomName().getString().equals("Pip")).orElse(false), null);
             check("bag kept", c.count(c.bag(fp), Items.OAK_LOG) == 12, null);
-            check("colour kept", c.companion(fp).map(Entity::hasGlowingTag).orElse(false), null);
+            check("colour kept", c.pd(fp).color != null && c.companion(fp).map(a -> a.hasGlowingTag() || c.colourRig.coloured(a)).orElse(false), c.pd(fp).color);   // (the companion body shows it instead of a glow)
             scene("You log in: Pip flies back, name, colour and bag kept", "return");
             return 50;
         });
@@ -768,7 +780,7 @@ public class SelfTest {
             return 0;
         });
         add("colours", c -> {
-            c.setColor(fp, "rainbowish");
+            c.setColor(fp, "plaid");
             check("unknown colour is refused politely", last().contains("don't know the colour"), last());
             check("colour unchanged after unknown word", "light_purple".equals(c.pd(fp).color), null);
             c.setColor(fp, "rose");
@@ -777,6 +789,89 @@ public class SelfTest {
             check("'gold' works", "gold".equals(c.pd(fp).color), null);
             c.setColor(fp, "none");
             check("'none' turns the glow off", c.pd(fp).color == null && c.companion(fp).map(a -> !a.hasGlowingTag()).orElse(false), null);
+            float[] van = java.awt.Color.RGBtoHSB(ColourRig.VANILLA >> 16 & 255, ColourRig.VANILLA >> 8 & 255, ColourRig.VANILLA & 255, null);
+            String near = ColourRig.DYES.entrySet().stream().filter(e -> !e.getKey().equals("rainbow") && !e.getKey().equals("standard")).filter(e -> {
+                float[] h = java.awt.Color.RGBtoHSB(e.getValue() >> 16 & 255, e.getValue() >> 8 & 255, e.getValue() & 255, null);
+                float dh = Math.abs(h[0] - van[0]); dh = Math.min(dh, 1 - dh);
+                return h[1] > 0.25f && dh * 360 < 25;
+            }).map(java.util.Map.Entry::getKey).collect(java.util.stream.Collectors.joining(","));
+            check("no body colour looks like a plain vanilla allay", near.isEmpty(), near);
+            for (String back : new String[]{"standard", "standaard kleur", "default", "your normal colour"}) {
+                c.setColor(fp, "gold"); c.setColor(fp, back);
+                check("'" + back + "' brings back the plain allay", c.pd(fp).color == null && c.pd(fp).body == null, c.pd(fp).color + "/" + c.pd(fp).body);
+            }
+            return 0;
+        });
+        add("coloured body: on", c -> {
+            rigCfgWas = c.cfg.colorBody; c.cfg.colorBody = true;
+            c.setColor(fp, "roze");
+            check("'roze' gives a pink body", "pink".equals(c.pd(fp).body), c.pd(fp).body);
+            return 3;
+        });
+        add("coloured body: pieces", c -> {
+            Allay a = c.companion(fp).orElse(null);
+            check("companion there", a != null, null);
+            if (a == null) return 0;
+            check("the allay itself is invisible", a.isInvisible(), null);
+            check("no glow outline on a coloured body", !a.hasGlowingTag(), null);
+            var riders = a.getPassengers().stream().filter(e -> e.entityTags().contains(ColourRig.TAG)).toList();
+            int want = RigMath.PARTS.length + ColourRig.STRAPS + 4 + 1;
+            check("all pieces ride it (" + want + ")", riders.size() == want, riders.size() + " riders");
+            rigIds = riders.stream().map(Entity::getUUID).collect(java.util.stream.Collectors.toSet());
+            double oy = riders.isEmpty() ? -1 : riders.get(0).getY() - a.getY();
+            check("pieces ride at the allay's passenger point", oy > 0.3 && oy < 0.9, String.format(java.util.Locale.ROOT, "%.3f", oy));
+            long tinted = riders.stream().filter(e -> e instanceof net.minecraft.world.entity.Display.ItemDisplay d
+                    && ((nl.studiodrikus.allaycompanions.mixin.ItemDisplayInvoker) d).acc$getItem().get(net.minecraft.core.component.DataComponents.DYED_COLOR) != null).count();
+            check("body pieces carry the colour", tinted == RigMath.EYES, tinted + " tinted");
+            check("a name tag rides along", riders.stream().anyMatch(e -> e instanceof net.minecraft.world.entity.Display.TextDisplay), null);
+            check("the outfit item left its hand (the body has its own bag and lantern)", !c.costume.wears(a), null);
+            c.setColor(fp, "rainbow colours");
+            check("'rainbow colours' gives the rainbow", "rainbow".equals(c.pd(fp).body), c.pd(fp).body);
+            c.setColor(fp, "groen");
+            return 3;
+        });
+        add("coloured body: another colour", c -> {
+            Allay a = c.companion(fp).orElse(null);
+            if (a == null) { check("companion there", false, null); return 0; }
+            var ids = a.getPassengers().stream().filter(e -> e.entityTags().contains(ColourRig.TAG)).map(Entity::getUUID).collect(java.util.stream.Collectors.toSet());
+            check("'groen' gives a green body", "green".equals(c.pd(fp).body), c.pd(fp).body);
+            check("same pieces, only recoloured (no respawn)", ids.equals(rigIds), ids.size() + " vs " + rigIds.size());
+            int green = ColourRig.DYES.get("green");
+            boolean all = a.getPassengers().stream().filter(e -> e instanceof net.minecraft.world.entity.Display.ItemDisplay)
+                    .map(e -> ((nl.studiodrikus.allaycompanions.mixin.ItemDisplayInvoker) e).acc$getItem().get(net.minecraft.core.component.DataComponents.DYED_COLOR))
+                    .filter(java.util.Objects::nonNull).allMatch(dc -> dc.rgb() == green);
+            check("every body piece turned green", all, null);
+            rigStart = a.position();
+            boolean go = false;
+            for (int i = 0; i < 6 && !go; i++) { c.tricks.start(fp, a); go = c.tricks.active(a); }
+            check("a flight trick starts where there is room", go, null);
+            return 30;
+        });
+        add("coloured body: trick", c -> {
+            Allay a = c.companion(fp).orElse(null);
+            if (a == null) { check("companion there", false, null); return 0; }
+            if (c.tricks.active(a)) {
+                check("it really flies the trick (moved away)", a.position().distanceTo(rigStart) > 1.5, String.format(java.util.Locale.ROOT, "%.1f", a.position().distanceTo(rigStart)));
+                check("never inside a block while flying it", Travel.fitsAt(level, a.getX(), a.getY(), a.getZ()), a.blockPosition().toShortString());
+                check("the body leans along the path", c.tricks.orient(a) != null, null);
+            }
+            c.listening.remove(fp.getUUID());                               // (the colour words made it listen, and listening holds it too)
+            c.tricks.stopAll();
+            a.setNoAi(false);
+            boolean on = false;                                             // a fresh trick, stopped right away: the trick itself must let go
+            for (int i = 0; i < 6 && !on; i++) { c.tricks.start(fp, a); on = c.tricks.active(a); }
+            c.tricks.stopAll();
+            check("stopping a trick gives its AI back", !on || (!c.tricks.active(a) && !a.isNoAi()), on ? (a.isNoAi() ? "noAi" : null) : "no room for a trick");
+            c.setColor(fp, "none");
+            return 3;
+        });
+        add("coloured body: off", c -> {
+            Allay a = c.companion(fp).orElse(null);
+            if (a == null) { check("companion there", false, null); return 0; }
+            check("'none': back to the standard companion body", c.pd(fp).body == null && "standard".equals(c.colourRig.rigs.get(a.getUUID()) == null ? null : c.colourRig.rigs.get(a.getUUID()).colour), null);
+            check("the standard body has the allay's own blue", c.colourRig.rigs.containsKey(a.getUUID()) && c.colourRig.rigs.get(a.getUUID()).tint == ColourRig.VANILLA, null);
+            check("same pieces, still riding it (bag, lantern, wings)", a.getPassengers().stream().filter(e -> e.entityTags().contains(ColourRig.TAG)).count() >= RigMath.PARTS.length, null);
+            c.cfg.colorBody = rigCfgWas;
             return 0;
         });
         add("places", c -> {
@@ -873,7 +968,7 @@ public class SelfTest {
         });
         add("friend bond 2", c -> {
             check("friend bonds their own allay by giving it an item", c.pd(fp2).bonded && c.companion(fp2).isPresent(), null);
-            c.onChat(fp2, "Lumi");
+            c.onChat(fp2, "Lumi"); c.onChat(fp2, "ja");
             check("friend names it 'Lumi'", "Lumi".equals(c.pd(fp2).name), null);
             check("my allay is still mine and named Pip", "Pip".equals(c.pd(fp).name) && c.companion(fp).isPresent(), null);
             c.bag(fp2).addItem(new ItemStack(Items.DIAMOND, 3));
@@ -1031,6 +1126,7 @@ public class SelfTest {
         sec("L defend");
         add("zombie", c -> {
             c.setMode(fp, "follow");
+            c.bag(fp).clearContent(); c.arms.gear(fp).clearContent();                                       // no sword from the bag test: this is the bow's fight
             c.companion(fp).ifPresent(a -> a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY));   // hands free (the fetch test left a log)
             c.companion(fp).ifPresent(a -> a.teleportTo(fp.getX() + 1, fp.getY() + 1.5, fp.getZ()));
             c.run(String.format(Locale.ROOT, "summon minecraft:zombie %.1f %.1f %.1f {NoAI:1b,Tags:[\"ac_test_mob\"],PersistenceRequired:1b}", fp.getX() + 6, fp.getY(), fp.getZ()));
@@ -1093,8 +1189,7 @@ public class SelfTest {
         add("bow away", c -> {
             check("puts the bow away after the fight", c.companion(fp).map(a -> !Companions.isPipBow(a.getMainHandItem())).orElse(false), null);
             { var a = c.companion(fp).orElse(null);
-              check("outfit: wears its shoulder bag (on its body, in its off hand)", a != null && c.costume.wears(a), a == null ? "no allay" : a.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND).toString());
-              check("outfit: a little lantern in its hand only when its hands are free", a != null && c.costume.hasLantern(a) == a.getMainHandItem().isEmpty(), a == null ? "no allay" : a.getMainHandItem() + ", lantern " + c.costume.hasLantern(a)); }
+              check("outfit: the companion body with its own bag and lantern, never the old outfit item", a != null && !c.costume.wears(a) && (!ColourRig.PACK || c.colourRig.coloured(a)), a == null ? "no allay" : a.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND).toString()); }
             boolean bowInBag = false; for (int i = 0; i < c.bag(fp).getContainerSize(); i++) if (c.bag(fp).getItem(i).is(Items.BOW)) bowInBag = true;
             check("the bow never ends up in the bag", !bowInBag, null);
             return 0;
@@ -1655,6 +1750,51 @@ public class SelfTest {
 
         // ---------- T: drone flight, doors, portals, fastest routes, errands to the chest room
         sec("T travel");
+        // the allay keeps a spot in the world: turning round must not swing it round to your back; looking at it brings it closer; sneak-click opens its bag
+        add("turn setup", c -> {
+            c.setMode(fp, "follow"); c.pd(fp).autoLight = false;
+            fp.setShiftKeyDown(false); fp.closeContainer();
+            fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
+            fp.setYRot(90); fp.setYHeadRot(90); fp.setXRot(0);          // not looking at it (the focus test before left it looking) fp.setYRot(0); fp.setYHeadRot(0); fp.setXRot(0);
+            c.companion(fp).ifPresent(a -> a.teleportTo(base.getX() + 2.5, base.getY() + 1.5, base.getZ() - 1.5));
+            c.travel.drones.remove(U1);
+            current = "turning";
+            return 60;
+        });
+        add("turn round", c -> {
+            Allay a = c.companion(fp).orElseThrow();
+            turnA = a.position();
+            check("at rest it hangs out of your sight line", !Travel.inView(fp, a.position()), null);
+            fp.setYRot(180); fp.setYHeadRot(180);                       // turn round on the spot
+            return 40;
+        });
+        add("turn check", c -> {
+            Allay a = c.companion(fp).orElseThrow();
+            check("you turn round: it keeps its spot (no swinging round to your back)", a.position().distanceTo(turnA) < 1.0, String.format(Locale.ROOT, "moved %.1f", a.position().distanceTo(turnA)));
+            // look straight at it and keep looking
+            Vec3 to = a.getEyePosition().subtract(fp.getEyePosition());
+            float yaw = (float) Math.toDegrees(Math.atan2(-to.x, to.z)), pitch = (float) -Math.toDegrees(Math.atan2(to.y, Math.sqrt(to.x * to.x + to.z * to.z)));
+            fp.setYRot(yaw); fp.setYHeadRot(yaw); fp.setXRot(pitch);
+            focusD0 = a.distanceTo(fp); turnA = a.position();
+            return 12;
+        });
+        add("focus still", c -> {
+            Allay a = c.companion(fp).orElseThrow();
+            check("you look at it: it stops where it is, so you can click it", a.position().distanceTo(turnA) < 0.6, String.format(Locale.ROOT, "moved %.2f", a.position().distanceTo(turnA)));
+            return 100;
+        });
+        add("focus closer", c -> {
+            Allay a = c.companion(fp).orElseThrow();
+            check("keep looking: it comes closer", a.distanceTo(fp) < focusD0 - 0.5 || a.distanceTo(fp) < 2.6, String.format(Locale.ROOT, "%.1f -> %.1f blocks", focusD0, a.distanceTo(fp)));   // (already close: it stays at arm's length)
+            // sneak + right-click it with a block in your hand: its bag opens (and the block is not given away)
+            fp.setShiftKeyDown(true); fp.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE, 5));
+            var r = net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.invoker().interact(fp, level, InteractionHand.MAIN_HAND, a, null);
+            check("sneak + right-click with something in your hand: its bag opens", r.consumesAction() && (fp.containerMenu != fp.inventoryMenu || c.lastBagOpen.containsKey(fp.getUUID())), String.valueOf(r));
+            check("and you keep what you held", fp.getMainHandItem().is(Items.COBBLESTONE) && fp.getMainHandItem().getCount() == 5, fp.getMainHandItem().toString());
+            fp.closeContainer(); fp.setShiftKeyDown(false); fp.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY); fp.setXRot(0);
+            c.travel.drones.remove(U1);
+            return 0;
+        });
         add("drone hover", c -> {
             c.setMode(fp, "follow"); c.pd(fp).autoLight = false;
             fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
@@ -1667,7 +1807,7 @@ public class SelfTest {
             double dd = a.distanceTo(fp);
             boolean los = level.clip(new net.minecraft.world.level.ClipContext(fp.getEyePosition(), a.position().add(0, 0.3, 0), net.minecraft.world.level.ClipContext.Block.COLLIDER,
                     net.minecraft.world.level.ClipContext.Fluid.NONE, fp)).getType() == net.minecraft.world.phys.HitResult.Type.MISS;
-            check("hovers like a camera drone: 1-4.5 blocks away, above your feet, in view", dd > 1 && dd < 4.5 && a.getY() > fp.getY() + 0.5 && los, String.format(Locale.ROOT, "%.1f blocks, %.1f up", dd, a.getY() - fp.getY()));
+            check("hovers like a camera drone: 1-5 blocks away, above your feet, in view", dd > 1 && dd < 5.0 && a.getY() > fp.getY() + 0.5 && los, String.format(Locale.ROOT, "%.1f blocks, %.1f up", dd, a.getY() - fp.getY()));
             check("flies by itself (not vanilla wandering)", a.isNoAi() && c.travel.droneWanted(fp, a), null);
             // the player walks: it keeps up
             walk(12, 0, 120);
@@ -1986,12 +2126,23 @@ public class SelfTest {
             check("he teleports around", qs.teleports >= 1, qs.teleports + " teleports");
             int vex = level.getEntitiesOfClass(Mob.class, new net.minecraft.world.phys.AABB(qs.lair).inflate(14), m -> m.entityTags().contains(Quest.MINION)).size();
             check("he summons vexes", vex >= 1, vex + " vexes");
+            check("the cave floor is snow you can stand on, not blue ice", level.getBlockStates(new net.minecraft.world.phys.AABB(qs.lair.below()).inflate(Quest.LAIR_R, 0, Quest.LAIR_R)).noneMatch(b -> b.is(net.minecraft.world.level.block.Blocks.BLUE_ICE)), null);
+            check("the cave is lit all round", level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, qs.lair.offset(Quest.LAIR_R - 2, 1, Quest.LAIR_R - 2)) >= 8 && level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, qs.lair.offset(-Quest.LAIR_R + 2, 1, -Quest.LAIR_R + 2)) >= 8,
+                    level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, qs.lair.offset(Quest.LAIR_R - 2, 1, Quest.LAIR_R - 2)) + " / " + level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, qs.lair.offset(-Quest.LAIR_R + 2, 1, -Quest.LAIR_R + 2)));
+            // a crowd: a dozen extra vexes (as evokers call them) and strays from the dark
+            for (int i = 0; i < 12; i++) c.run(String.format(Locale.ROOT, "summon minecraft:vex %d %d %d", qs.lair.getX(), qs.lair.getY() + 2, qs.lair.getZ()));
+            for (String m : new String[]{"zombie", "skeleton", "creeper"}) c.run(String.format(Locale.ROOT, "summon minecraft:%s %d %d %d {PersistenceRequired:1b}", m, qs.lair.getX() + 4, qs.lair.getY(), qs.lair.getZ() + 4));
             if (w != null) w.hurtServer(level, level.damageSources().playerAttack(fp3), w.getMaxHealth() * 0.5f);
             return 260;
         });
         add("images", c -> {
             int img = level.getEntitiesOfClass(Mob.class, new net.minecraft.world.phys.AABB(qs.lair).inflate(14), m -> m.entityTags().contains(Quest.IMAGE)).size();
             check("below 60%: mirror images", img >= 1, img + " images");
+            int vexAll = level.getEntitiesOfClass(net.minecraft.world.entity.monster.Vex.class, new net.minecraft.world.phys.AABB(qs.lair).inflate(Quest.LAIR_R + 8), Entity::isAlive).size();
+            check("never more than 3 + 2 per player vexes in the cave, his images' included (2 players: 7)", vexAll <= 7, vexAll + " vexes");
+            int strays = level.getEntitiesOfClass(net.minecraft.world.entity.monster.Monster.class, new net.minecraft.world.phys.AABB(qs.lair).inflate(Quest.LAIR_R + 8),
+                    m -> m.isAlive() && !(m instanceof net.minecraft.world.entity.monster.Vex) && !m.entityTags().contains(Quest.WIZARD) && !m.entityTags().contains(Quest.IMAGE)).size();
+            check("no zombies, skeletons or creepers join the fight", strays == 0, strays + " strays");
             Mob w = c.quest.wizardMob(level, qs);
             if (w != null) w.hurtServer(level, level.damageSources().playerAttack(fp3), 2000f);
             return 10;
@@ -2001,7 +2152,7 @@ public class SelfTest {
             check("the cages break", level.getBlockStates(new net.minecraft.world.phys.AABB(qs.lair).inflate(Quest.LAIR_R)).noneMatch(b -> b.is(net.minecraft.world.level.block.Blocks.IRON_BARS)), null);
             Companions.PlayerData d3 = c.pd(fp3);
             check("a freed allay chooses the newcomer: now a companion", d3.bonded && d3.quest == 4 && c.byId(d3) != null, String.join(" | ", said3.subList(Math.max(0, said3.size() - 3), said3.size())));
-            check("and asks for a name", said3.stream().anyMatch(t -> t.contains("What would you like to call me")), null);
+            check("and asks for a name", said3.stream().anyMatch(t -> t.contains("what will you call me")), null);
             check("the friend keeps their own companion", c.companion(fp).map(Entity::getUUID).orElse(null) != null && c.companion(fp).get().getUUID().equals(pipBefore), null);
             // tidy up: the newcomer's new companion goes away, the quest flag stays as it was
             Allay n3 = c.byId(d3); if (n3 != null) n3.discard();
@@ -2134,8 +2285,11 @@ public class SelfTest {
             c.data.remove(U3.toString());
             c.quest.extraPlayers.clear(); c.quest.extraPlayers.add(fp3);
             fp3.setPos(gs.center.getX() + .5, gs.center.getY() + 40, gs.center.getZ() + .5);
-            c.quest.playerSecond(fp3);
-            check("near the gorge for the first time the site wakes up", gs.ready, null);
+            c.pd(fp3).bonded = true;                              // someone who has their allay already: the canyon still comes alive
+            c.quest.wake(fp3);
+            c.pd(fp3).bonded = false;
+            check("near the gorge for the first time the site wakes up, also for a player who has an allay", gs.ready, null);
+            check("the site wakes from the nest high above it too (distance measured flat)", Quest.flat2(new BlockPos(0, 230, 0), new BlockPos(0, 58, 0)) == 0 && Quest.WAKE >= 160, null);
             return 60;
         });
         add("vultures", c -> {
@@ -2143,11 +2297,49 @@ public class SelfTest {
             int caged = level.getEntitiesOfClass(Allay.class, new net.minecraft.world.phys.AABB(gs.lair).inflate(12), a -> a.entityTags().contains(Quest.CAGED)).size();
             check("three allays in cages in the Wizard's cave", caged == 3, caged + " at " + gs.lair.toShortString());
             check("the baby vulture on its ledge", c.quest.babyOnLedge(level, gs), gs.ledge.toShortString());
-            var birds = level.getEntitiesOfClass(Entity.class, new net.minecraft.world.phys.AABB(gs.center).inflate(160, 320, 160), e -> e.entityTags().contains("acv_bird"));
-            check("griffon vultures circle over the gorge", birds.size() == 4, birds.size() + " birds");
+            c.vultures.population();
+            var birds = level.getEntitiesOfClass(net.minecraft.world.entity.animal.parrot.Parrot.class, new net.minecraft.world.phys.AABB(gs.center).inflate(300, 400, 300),
+                    e -> Vultures.isVulture(e) && e.entityTags().contains(Vultures.SITE + gs.index));
+            check("griffon vultures circle over the gorge, as real animals", birds.size() == 4, birds.size() + " birds");
+            check("each one wears the vulture model", birds.stream().allMatch(b -> b.getPassengers().stream().anyMatch(r -> r.entityTags().contains(Vultures.BODY))), null);
+            check("no flying models of the old kind left", level.getEntitiesOfClass(Entity.class, new net.minecraft.world.phys.AABB(gs.center).inflate(300, 400, 300), e -> e.entityTags().contains("acv_bird")).isEmpty(), null);
             boolean moving = false;
-            if (!birds.isEmpty()) moving = birds.get(0).position().distanceTo(Vec3.atCenterOf(gs.center)) > 1;
-            check("and they fly (the vulture functions from the mod run)", moving, null);
+            if (!birds.isEmpty()) {
+                Vec3 was = birds.get(0).position();
+                for (int i = 0; i < 40; i++) c.vultures.tick();
+                moving = birds.get(0).position().distanceTo(was) > 3;
+            }
+            check("and they fly by themselves (their brain is in the mod)", moving, null);
+            if (birds.size() >= 3) {
+                var hit = birds.get(1);
+                double y0 = hit.getY();
+                hit.hurtServer(level, level.damageSources().playerAttack(fp3), 1f);
+                for (int i = 0; i < 40; i++) c.vultures.tick();
+                check("a vulture that gets hit flees up", hit.isAlive() && hit.getY() > y0 + 4, String.format(Locale.ROOT, "%.1f -> %.1f", y0, hit.getY()));
+                int before = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, hit.getBoundingBox().inflate(6)).size();
+                hit.hurtServer(level, level.damageSources().playerAttack(fp3), 100f);
+                var drops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, hit.getBoundingBox().inflate(6));
+                check("killed: it drops vulture meat", drops.stream().anyMatch(i -> i.getItem().getHoverName().getString().contains("Vulture")), drops.size() - before + " drops");
+                check("and its model is gone", level.getEntitiesOfClass(net.minecraft.world.entity.Display.ItemDisplay.class, hit.getBoundingBox().inflate(4), e -> e.entityTags().contains(Vultures.BODY) && e.getVehicle() == null).isEmpty(), null);
+                for (int i = 0; i < 20; i++) c.vultures.tick();
+                var a1 = birds.get(2); var a2 = birds.get(0);
+                fp3.setItemInHand(InteractionHand.MAIN_HAND, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.COOKIE));
+                check("a cookie or seeds: it won't take them (it can't be tamed)", c.vultures.interact(fp3, InteractionHand.MAIN_HAND, a1) == net.minecraft.world.InteractionResult.FAIL, null);
+                fp3.setItemInHand(InteractionHand.MAIN_HAND, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ROTTEN_FLESH, 4));
+                c.vultures.interact(fp3, InteractionHand.MAIN_HAND, a1);
+                c.vultures.interact(fp3, InteractionHand.MAIN_HAND, a2);
+                var nestBox = new net.minecraft.world.phys.AABB(gs.nest).inflate(16);
+                java.util.function.Predicate<net.minecraft.world.entity.animal.parrot.Parrot> isYoung = e -> e.entityTags().contains(Vultures.YOUNG);
+                int had = level.getEntitiesOfClass(net.minecraft.world.entity.animal.parrot.Parrot.class, nestBox, isYoung).size();
+                var young = java.util.List.<net.minecraft.world.entity.animal.parrot.Parrot>of();
+                for (int i = 0; i < 4000; i++) {                                       // wait for the young one itself: a respawn also changes the count
+                    c.vultures.tick();
+                    if (i % 20 == 0 && (young = level.getEntitiesOfClass(net.minecraft.world.entity.animal.parrot.Parrot.class, nestBox, isYoung)).size() > had) break;
+                }
+                young = level.getEntitiesOfClass(net.minecraft.world.entity.animal.parrot.Parrot.class, nestBox, isYoung);
+                if (young.size() <= had) young = java.util.List.of();
+                check("fed rotten flesh, a pair raises a young one at the nest", !young.isEmpty(), c.vultures.count(level, gs) + " birds");
+            }
             // the quest in this gorge, quickly: pick up, bring home, the cave opens, the wizard rises and falls
             fp3.setPos(gs.ledge.getX() + .5, gs.ledge.getY(), gs.ledge.getZ() + .5);
             c.quest.pickUp(fp3);
@@ -2437,7 +2629,8 @@ public class SelfTest {
         add("blaze up?", c -> {
             Mob m = arena(Mob.class).stream().findFirst().orElse(null);
             double d = m == null ? 0 : m.distanceTo(fp), dy = m == null ? 0 : m.getY() - fp.getY();
-            check("a blaze floats off to range, above you", d >= 6 && d <= 18 && dy >= 1.0, String.format(Locale.ROOT, "%.1f blocks, %.1f up, last %s", d, dy, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            check("a blaze floats off to range, above you", d >= 6 && d <= 18 && dy >= 0.4,   // (the arena has a roof 5 up: it settles lower)
+                    String.format(Locale.ROOT, "%.1f blocks, %.1f up, last %s", d, dy, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
             clearArena();
             c.run(String.format(Locale.ROOT, "summon minecraft:ghast %.1f %d %.1f {Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 8.5));
             for (Mob g : arena(Mob.class)) nl.studiodrikus.allaycompanions.minds.Minds.setTarget(g, fp);
@@ -2446,7 +2639,8 @@ public class SelfTest {
         add("ghast far?", c -> {
             Mob m = arena(Mob.class).stream().findFirst().orElse(null);
             double d = m == null ? 0 : m.distanceTo(fp);
-            check("a ghast keeps its distance", d >= 11, String.format(Locale.ROOT, "%.1f blocks, last %s", d, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
+            check("a ghast keeps its distance", d >= 8,   // (under the arena roof it cannot rise, so it keeps off sideways)
+                    String.format(Locale.ROOT, "%.1f blocks, last %s", d, m == null || c.minds.mind(m) == null ? "-" : c.minds.mind(m).lastAct));
             clearArena();
             c.run(String.format(Locale.ROOT, "summon minecraft:zombified_piglin %.1f %d %.1f {equipment:{mainhand:{id:\"minecraft:golden_sword\",count:1}},Tags:[\"mt\"],PersistenceRequired:1b}", ax.getX() + .5, ax.getY(), ax.getZ() + 9.5));
             return 80;

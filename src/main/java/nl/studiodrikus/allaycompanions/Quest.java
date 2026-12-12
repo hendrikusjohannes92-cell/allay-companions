@@ -48,7 +48,7 @@ final class Quest {
         String dim = "minecraft:overworld";
         BlockPos nest, ledge, lair, entrance, center;
         int dx, dz = 1, index;
-        boolean ready;
+        boolean ready, vultures;
         UUID wizard; int fightTick, lastTeleport, lastImages, lastVex, lastDark, emptyFor, teleports, maxHp;
         final Set<UUID> fighters = new LinkedHashSet<>();
         final Map<UUID, Integer> images = new HashMap<>();
@@ -79,6 +79,7 @@ final class Quest {
                 s.center = o.has("center") ? pos(o, "center") : s.lair;
                 s.dx = o.has("dx") ? o.get("dx").getAsInt() : 0; s.dz = o.has("dz") ? o.get("dz").getAsInt() : 1;
                 s.ready = o.has("ready") && o.get("ready").getAsBoolean();
+                s.vultures = o.has("vultures") && o.get("vultures").getAsBoolean();
                 s.index = sites.size(); sites.add(s);
             }
         } catch (Exception e) { AllayCompanions.LOG.warn("Could not read quest.json", e); }
@@ -89,7 +90,7 @@ final class Quest {
             for (Site s : sites) {
                 JsonObject o = new JsonObject();
                 o.addProperty("dim", s.dim); put(o, "nest", s.nest); put(o, "ledge", s.ledge); put(o, "lair", s.lair); put(o, "entrance", s.entrance); put(o, "center", s.center);
-                o.addProperty("dx", s.dx); o.addProperty("dz", s.dz); o.addProperty("ready", s.ready);
+                o.addProperty("dx", s.dx); o.addProperty("dz", s.dz); o.addProperty("ready", s.ready); o.addProperty("vultures", s.vultures);
                 arr.add(o);
             }
             Files.writeString(c.dirRef().resolve("quest.json"), arr.toString());
@@ -110,11 +111,14 @@ final class Quest {
         if (k != null) for (Site s : sites) if (s.key().equals(k)) return s;
         return null;
     }
+    /** Sites wake from this far away, measured flat: the nest sits ~170 blocks above the centre, and the vultures over the gorge should be seen from the rim and beyond. */
+    static final int WAKE = 256;
+    static double flat2(BlockPos a, BlockPos b) { double dx = a.getX() - b.getX(), dz = a.getZ() - b.getZ(); return dx * dx + dz * dz; }
     Site nearest(ServerPlayer p, double max) {
         Site best = null; double bd = max;
         for (Site s : sites) {
             if (level(s) != p.level()) continue;
-            double d = Math.sqrt(p.blockPosition().distSqr(s.center));
+            double d = Math.sqrt(flat2(p.blockPosition(), s.center));
             if (d < bd) { bd = d; best = s; }
         }
         return best;
@@ -217,37 +221,8 @@ final class Quest {
         s.ready = true; save();
     }
 
-    /** Griffon vultures for this gorge: thermals over it, perches on the rim, four birds (their flight is the vulture functions in the mod). */
-    void vultures(ServerLevel lv, Site s) {
-        int base = 1000 + s.index * 100;
-        lv.getChunk(s.center.getX() >> 4, s.center.getZ() >> 4);
-        int top = Math.max(s.nest.getY(), lv.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, s.center.getX(), s.center.getZ())) + 22;
-        String d = in(lv);
-        int n = 0;
-        for (int[] k : new int[][]{{0, 0}, {40, 10}, {-40, -10}, {15, 45}, {-15, -45}}) {
-            c.run(d + String.format(Locale.ROOT, "summon marker %d %d %d {Tags:[\"acv\",\"acv_pt\",\"acv_th\",\"acv_new\"]}", s.center.getX() + k[0], top + (n % 3) * 4, s.center.getZ() + k[1]));
-            c.run(d + String.format(Locale.ROOT, "scoreboard players set @e[type=marker,tag=acv_new] acv_id %d", base + n++));
-            c.run(d + "tag @e[tag=acv_new] remove acv_new");
-        }
-        int pn = 0;
-        for (int[] k : new int[][]{{0, 0}, {6, 4}, {-5, 6}}) {
-            int px = s.nest.getX() + k[0], pz = s.nest.getZ() + k[1];
-            int py = k[0] == 0 && k[1] == 0 ? s.nest.getY() + 1 : lv.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, px, pz);
-            float yaw = (float) Math.toDegrees(Math.atan2(-(s.center.getX() - px), s.center.getZ() - pz));
-            c.run(d + String.format(Locale.ROOT, "summon marker %.1f %.1f %.1f {Tags:[\"acv\",\"acv_pt\",\"acv_pch\",\"acv_new\"],Rotation:[%.1ff,0f]}", px + .5, py + .5, pz + .5, yaw));
-            c.run(d + String.format(Locale.ROOT, "scoreboard players set @e[type=marker,tag=acv_new] acv_id %d", base + 50 + pn++));
-            c.run(d + "tag @e[tag=acv_new] remove acv_new");
-        }
-        for (int b = 0; b < 4; b++) {
-            c.run(d + String.format(Locale.ROOT, "summon item_display %d %d %d {Tags:[\"acv\",\"acv_bird\",\"acv_new\"%s],teleport_duration:2,item_display:\"fixed\",view_range:6f,Rotation:[%df,0f],"
-                            + "item:{id:\"minecraft:paper\",count:1,components:{\"minecraft:item_model\":\"allay_companions:vulture_glide\"}}}",
-                    s.center.getX() + b * 6, top + b * 3, s.center.getZ() - b * 4, b % 2 == 1 ? ",\"acv_ccw\"" : "", b * 90));
-            c.run(d + String.format(Locale.ROOT, "scoreboard players set @e[type=item_display,tag=acv_new] acv_id %d", base + b));
-            c.run(d + "execute as @e[type=item_display,tag=acv_new] run function allay_companions:vultures/enter_thermal");
-            c.run(d + String.format(Locale.ROOT, "scoreboard players set @e[type=item_display,tag=acv_new] acv_t %d", 120 + b * 37));
-            c.run(d + "tag @e[tag=acv_new] remove acv_new");
-        }
-    }
+    /** Griffon vultures for this gorge: real animals now (see Vultures), four to start with. */
+    void vultures(ServerLevel lv, Site s) { c.vultures.spawn(lv, s); }
 
     void sealEntrance(ServerLevel lv, Site s, boolean seal) {
         int px = -s.dz, pz = s.dx;
@@ -404,10 +379,46 @@ final class Quest {
         return true;
     }
 
+    /**
+     * The quest pieces of a gorge (the spirit at the rim, the baby on its ledge, the caged allays) are only there while
+     * someone new is around: a player without an allay near the gorge, or one whose quest runs here. Otherwise they go,
+     * and a rescued baby in the nest grows into a young vulture of the gorge. Called by Vultures every five seconds
+     * for a loaded gorge with a player near it.
+     */
+    void tidy(ServerLevel lv, Site s) {
+        if (!s.ready || s.wizard != null || !noOneCarrying(s) || SelfTest.active != null) return;   // a fight or a rescue on its way (or the self-test): leave everything
+        boolean needed = false;
+        for (ServerPlayer q : lv.players()) {
+            Companions.PlayerData d = c.pd(q);
+            if (d.bonded || d.quest >= 4) continue;
+            if (flat2(q.blockPosition(), s.center) < WAKE * WAKE || s.key().equals(d.questSite)) { needed = true; break; }
+        }
+        AABB around = new AABB(s.center).inflate(300, 400, 300);
+        if (needed) {
+            if (!babyOnLedge(lv, s) && lv.getEntitiesOfClass(Entity.class, new AABB(s.nest).inflate(4), e -> e.entityTags().contains(NEST_BABY)).isEmpty()) resetBaby(lv, s);
+            if (lv.getEntitiesOfClass(Allay.class, new AABB(s.lair).inflate(LAIR_R + 2), a -> a.entityTags().contains(CAGED)).isEmpty() && !sealed(lv, s)) rebuildCages(lv, s);
+            if (lv.getEntitiesOfClass(Allay.class, around, a -> a.entityTags().contains(GORGE_SPIRIT)).isEmpty())
+                c.run(in(lv) + String.format(Locale.ROOT, "summon minecraft:allay %.1f %.1f %.1f {Tags:[\"%s\",\"%s\"],NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Invulnerable:1b}",
+                        s.nest.getX() + 3.5, s.nest.getY() + 1.6, s.nest.getZ() + .5, Companions.SPIRIT, GORGE_SPIRIT));
+            return;
+        }
+        for (Entity e : lv.getEntitiesOfClass(Entity.class, new AABB(s.ledge).inflate(3), e -> e.entityTags().contains(BABY) || e.entityTags().contains(BABY_HIT))) e.discard();
+        for (Allay a : lv.getEntitiesOfClass(Allay.class, around, a -> a.entityTags().contains(GORGE_SPIRIT) || a.entityTags().contains(CAGED))) a.discard();
+        for (Entity e : lv.getEntitiesOfClass(Entity.class, new AABB(s.nest).inflate(4), e -> e.entityTags().contains(NEST_BABY))) {
+            e.discard();
+            if (c.vultures.count(lv, s) < Vultures.MAX_PER_SITE) c.vultures.bird(lv, s, Vec3.atBottomCenterOf(s.nest).add(0, 0.2, 0), 0, true);   // the rescued baby, grown a bit: now one of the gorge's own
+        }
+    }
+
     // ---------------------------------------------------------------- every second, per player
+    /** A site near a player wakes up: the vultures circle, the baby waits on its ledge, the allays sit in their cages. For every player, also those who have their allay already. */
+    void wake(ServerPlayer p) {
+        for (Site s : sites) if (!s.ready && level(s) == p.level() && flat2(p.blockPosition(), s.center) < WAKE * WAKE) prepare(s);
+    }
+
     void playerSecond(ServerPlayer p) {
         Companions.PlayerData d = c.pd(p);
-        for (Site s : sites) if (!s.ready && level(s) == p.level() && p.blockPosition().distSqr(s.center) < 96 * 96) prepare(s);
+        wake(p);
         if (!active() || d.bonded || d.quest >= 4) return;
         if (d.quest <= 1 && tick % 2 == 0) villageStart(p, d);
         Site s = siteOf(p);
@@ -505,6 +516,13 @@ final class Quest {
         int n = Math.max(1, s.fighters.size());
         s.maxHp = 150 + 100 * (n - 1);
         if (lv.getEntitiesOfClass(Allay.class, new AABB(s.lair).inflate(LAIR_R + 2), a -> a.entityTags().contains(CAGED)).isEmpty()) rebuildCages(lv, s);
+        // older lairs: a floor of blue ice had you sliding the whole fight, and four lanterns left the corners dark. Snow underfoot,
+        // invisible light all round (only where it is air, so nothing of the cave changes shape).
+        c.run(in(lv) + String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:snow_block replace minecraft:blue_ice", s.lair.getX() - LAIR_R - 1, s.lair.getY() - 1, s.lair.getZ() - LAIR_R - 1, s.lair.getX() + LAIR_R + 1, s.lair.getY() - 1, s.lair.getZ() + LAIR_R + 1));
+        for (int dx = -LAIR_R + 1; dx <= LAIR_R - 1; dx += 4) for (int dz = -LAIR_R + 1; dz <= LAIR_R - 1; dz += 4) {
+            BlockPos lp = s.lair.offset(dx, 4, dz);
+            if (lv.getBlockState(lp).isAir()) c.run(in(lv) + String.format(Locale.ROOT, "setblock %d %d %d minecraft:light[level=13]", lp.getX(), lp.getY(), lp.getZ()));
+        }
         c.run(in(lv) + String.format(Locale.ROOT, "summon minecraft:evoker %.1f %.1f %.1f {Tags:[\"%s\"],PersistenceRequired:1b,CustomName:{\"text\":\"Wizard of the Gorge\",\"color\":\"dark_purple\"},"
                         + "CustomNameVisible:1b,Health:%d.0f,attributes:[{id:\"minecraft:max_health\",base:%d},{id:\"minecraft:armor\",base:8},{id:\"minecraft:follow_range\",base:32}]}",
                 s.lair.getX() + .5, s.lair.getY() + 0.0, s.lair.getZ() + .5, WIZARD, s.maxHp, s.maxHp));
@@ -534,6 +552,7 @@ final class Quest {
         return lv.getEntitiesOfClass(Mob.class, new AABB(s.lair).inflate(LAIR_R + 8), m -> m.isAlive() && m.entityTags().contains(WIZARD)).stream().findFirst().orElse(null);
     }
 
+    final Map<UUID, Integer> lostBaby = new HashMap<>();
     void tick() {
         tick++;
         Object[] ns;
@@ -559,6 +578,36 @@ final class Quest {
         });
         if (tick % 20 != 0) return;
         for (Site s : sites) if (s.wizard != null) { ServerLevel lv = level(s); if (lv != null) fightSecond(lv, s); }
+        // A baby that got lost on the way (the player died with it, dropped it, put it in a chest, cleared the inventory):
+        // after half a minute without it the little one is back on its ledge, and the quest goes back a step, never stuck.
+        for (ServerPlayer p : c.serverRef().getPlayerList().getPlayers()) {
+            Companions.PlayerData d = c.pd(p);
+            if (d.bonded || d.quest != 2 || hasBaby(p)) { lostBaby.remove(p.getUUID()); continue; }
+            int since = lostBaby.computeIfAbsent(p.getUUID(), k -> tick);
+            if (tick - since < 600) continue;
+            lostBaby.remove(p.getUUID());
+            Site ls = siteOf(p);
+            if (ls == null) continue;
+            ServerLevel llv = level(ls);
+            if (llv == null) continue;
+            d.quest = 1; c.saveData();
+            resetBaby(llv, ls);
+            tell(p, "The baby vulture slipped away... it is back on its ledge in the gorge. Go and get it again!");
+        }
+        // The baby on its ledge: whoever clicked it last picks it up. Read from the entity itself, so a click that never
+        // went through the interaction event (bot players, other mods' click handling) still counts.
+        for (Site s : sites) {
+            if (!s.ready) continue;
+            ServerLevel lv = level(s);
+            if (lv == null || !lv.isLoaded(s.ledge)) continue;
+            for (net.minecraft.world.entity.Interaction hit : lv.getEntitiesOfClass(net.minecraft.world.entity.Interaction.class, new AABB(s.ledge).inflate(3), e -> e.entityTags().contains(BABY_HIT))) {
+                if (hit.getTarget() instanceof ServerPlayer who && who.blockPosition().distSqr(s.ledge) < 64) {
+                    Companions.PlayerData d = c.pd(who);
+                    if (!d.bonded && d.quest <= 1) pickUp(who);
+                }
+            }
+        }
+
     }
 
     void fightSecond(ServerLevel lv, Site s) {
@@ -589,10 +638,28 @@ final class Quest {
                 }
             }
         }
+        // The lair is the Wizard's: no stray creepers, skeletons or zombies wander into the fight from the dark around it.
+        for (net.minecraft.world.entity.monster.Monster m : lv.getEntitiesOfClass(net.minecraft.world.entity.monster.Monster.class, new AABB(s.lair).inflate(LAIR_R + 8),
+                m -> m.isAlive() && !(m instanceof net.minecraft.world.entity.monster.Vex) && !m.entityTags().contains(WIZARD) && !m.entityTags().contains(IMAGE) && !m.entityTags().contains(MINION))) {
+            c.run(in(lv) + String.format(Locale.ROOT, "particle minecraft:poof %.1f %.1f %.1f 0.3 0.6 0.3 0.02 10", m.getX(), m.getY() + 1, m.getZ()));
+            m.discard();
+        }
+        // Vexes: the Wizard and his mirror images are evokers, and evokers call their own vexes too. Count every vex in the lair
+        // against one cap (3 + 2 per fighter, so 5 alone), and send the surplus away, the images' vexes first.
+        int vexCap = Math.min(3 + 2 * n, 11);
+        List<net.minecraft.world.entity.monster.Vex> vexes = new java.util.ArrayList<>(lv.getEntitiesOfClass(net.minecraft.world.entity.monster.Vex.class, new AABB(s.lair).inflate(LAIR_R + 8), e -> e.isAlive()));
+        if (vexes.size() > vexCap) {
+            vexes.sort(java.util.Comparator.comparing((net.minecraft.world.entity.monster.Vex v) -> v.entityTags().contains(MINION)).thenComparingInt(v -> -v.tickCount));
+            for (int i = 0; i < vexes.size() - vexCap; i++) {
+                var v = vexes.get(i);
+                c.run(in(lv) + String.format(Locale.ROOT, "particle minecraft:poof %.1f %.1f %.1f 0.2 0.2 0.2 0.02 6", v.getX(), v.getY(), v.getZ()));
+                v.discard();
+            }
+        }
         if (tick - s.lastVex >= (hp < 0.25 ? 100 : 200)) {
             s.lastVex = tick;
-            long alive = lv.getEntitiesOfClass(Mob.class, new AABB(s.lair).inflate(LAIR_R + 4), m -> m.isAlive() && m.entityTags().contains(MINION)).size();
-            for (int i = 0; i < Math.min(n + 1, 6 - alive); i++)
+            long alive = lv.getEntitiesOfClass(net.minecraft.world.entity.monster.Vex.class, new AABB(s.lair).inflate(LAIR_R + 8), e -> e.isAlive()).size();
+            for (int i = 0; i < Math.min(n + 1, vexCap - alive); i++)
                 c.run(in(lv) + String.format(Locale.ROOT, "summon minecraft:vex %.1f %.1f %.1f {Tags:[\"%s\"],LifeTicks:400}", w.getX(), w.getY() + 2, w.getZ(), MINION));
         }
         if (hp < 0.6 && tick - s.lastImages >= 240) {
