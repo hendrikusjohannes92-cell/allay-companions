@@ -101,64 +101,67 @@ public class SelfTest {
     private Vec3 turnA; private double focusD0;
     private BlockPos arena, cave2, mine, room, room2, wallAt, door, pA, pNA, pB, croom; private int[] savedRoom, savedRoom2;
     private ServerLevel ow, nether;
-    /** The signs of a real player-built chest room: wall, row, z offset, text. */
-    static final String[][] JAN_SIGNS = {
-            {"E","2","2","POWER FOOD"},
-            {"W","2","6","SAND"},
-            {"E","2","0","BOOKS"},
-            {"W","2","4","KELP"},
-            {"E","2","6","GLASS"},
-            {"E","2","4","FLOWERS"},
-            {"W","2","2","NETHERRACK"},
-            {"W","2","0","TUFF"},
-            {"E","1","6","OBSIDIAN"},
-            {"E","1","0","IRON"},
-            {"E","1","4","PLANTS"},
-            {"E","1","2","NETHER"},
-            {"E","0","6","LAPIS LAZULI & BOOKS"},
-            {"E","0","0","VALUABLES"},
-            {"E","0","4","TOOLS"},
-            {"E","0","2","WEAPONS & ARMOUR"},
-            {"W","2","12","CALCITE"},
-            {"E","2","8","EGGS"},
-            {"W","2","16","ANDESITE"},
-            {"E","2","12","HOSTILE MOB DROPS"},
-            {"W","2","8","GRAVEL & FLINT"},
-            {"E","1","16","SPRUCE"},
-            {"E","1","12","FRIENDLY MOB DROPS"},
-            {"E","0","16","BIRCH"},
-            {"E","0","10","METAL THINGS"},
-            {"E","2","16","OAK"},
-            {"W","2","20","COBBLED DEEPSLATE"},
-            {"E","2","20","SEEDS"},
-            {"W","2","14","GRANITE"},
-            {"E","2","10","REDSTONE"},
-            {"W","2","18","DIORITE"},
-            {"E","2","14","WOODEN THINGS"},
-            {"W","2","10","DRIPSTONE"},
-            {"E","1","22","MELONS"},
-            {"E","1","14","STONE THINGS"},
-            {"E","1","18","BONEMEAL"},
-            {"E","0","22","PUMPKINS"},
-            {"E","0","14","SMOOTH BASALT"},
-            {"E","0","12","RARE FINDS"},
-            {"E","2","18","SAPLINGS"},
-            {"W","2","22","COBBELSTONE"},
-            {"E","2","22","WHEAT"},
-            {"E","1","24","BEETROOTS"},
-            {"E","0","24","PATATOES"},
-            {"E","2","24","CARROTS"},
-            {"W","2","24","DIRT"}};
+    /** The signs of a sample chest room, the way players label theirs (two of them misspelled): wall, row, z offset, text. */
+    static final String[][] ROOM_SIGNS = {
+            {"E","1","0","TUFF"},
+            {"W","1","0","GLASS"},
+            {"E","0","0","BOOKS"},
+            {"E","2","0","IRON"},
+            {"W","0","0","TOOLS"},
+            {"W","1","2","COPPER"},
+            {"E","0","2","OAK"},
+            {"E","2","2","SAPLINGS"},
+            {"W","0","2","WOOD THINGS"},
+            {"E","1","2","SAND"},
+            {"W","1","4","DIRT"},
+            {"E","0","4","FLINT AND GRAVEL"},
+            {"E","2","4","BIRCH"},
+            {"W","0","4","SPRUCE"},
+            {"E","1","4","STONE THINGS"},
+            {"W","1","6","CALCITE"},
+            {"E","0","6","GRANITE"},
+            {"E","2","6","ANDESITE"},
+            {"W","0","6","DIORITE"},
+            {"E","1","6","DEEPSLATE"},
+            {"W","1","8","BASALT"},
+            {"E","0","8","DRIPSTONE"},
+            {"E","2","8","OBSIDIAN"},
+            {"W","0","8","NETHERRACK"},
+            {"E","1","8","NETHER"},
+            {"W","1","10","REDSTONE"},
+            {"E","0","10","METAL PARTS"},
+            {"E","2","10","VALUABLES"},
+            {"W","0","10","LAPIS & ENCHANTING"},
+            {"E","1","10","TREASURE"},
+            {"W","1","12","ARMOR AND WEAPONS"},
+            {"E","0","12","MONSTER DROPS"},
+            {"E","2","12","ANIMAL DROPS"},
+            {"W","0","12","WOOL"},
+            {"E","1","12","CANDLES"},
+            {"W","1","14","COOKED FOOD"},
+            {"E","0","14","EGGS"},
+            {"E","2","14","KELP"},
+            {"W","0","14","FLOWERS"},
+            {"E","1","14","PLANTS"},
+            {"W","1","16","SEEDS"},
+            {"E","0","16","WHEAT"},
+            {"E","2","16","BONEMEAL"},
+            {"W","0","16","MELONS"},
+            {"E","1","16","PUMPKINS"},
+            {"W","1","18","BEETROOTS"},
+            {"E","0","18","CARROTS"},
+            {"W","0","22","POTTATOES"},
+            {"E","2","24","COBLESTONE"}};
     /** Where each item should go in that room. */
-    static final String[][] JAN_EXPECT = {
-            {"COBBLESTONE","COBBELSTONE"},
-            {"POTATO","PATATOES"},
+    static final String[][] ROOM_EXPECT = {
+            {"COBBLESTONE","COBLESTONE"},
+            {"POTATO","POTTATOES"},
             {"IRON_PICKAXE","TOOLS"},
             {"IRON_SHOVEL","TOOLS"},
             {"DIAMOND_AXE","TOOLS"},
-            {"IRON_SWORD","WEAPONS & ARMOUR"},
-            {"BOW","WEAPONS & ARMOUR"},
-            {"IRON_CHESTPLATE","WEAPONS & ARMOUR"},
+            {"IRON_SWORD","ARMOR AND WEAPONS"},
+            {"BOW","ARMOR AND WEAPONS"},
+            {"IRON_CHESTPLATE","ARMOR AND WEAPONS"},
             {"IRON_INGOT","IRON"},
             {"RAW_IRON","IRON"},
             {"IRON_ORE","IRON"},
@@ -170,21 +173,21 @@ public class SelfTest {
             {"OAK_PLANKS","OAK"},
             {"OAK_SAPLING","SAPLINGS"},
             {"BIRCH_SAPLING","SAPLINGS"},
-            {"OAK_STAIRS","WOODEN THINGS"},
-            {"STICK","WOODEN THINGS"},
-            {"OAK_DOOR","WOODEN THINGS"},
+            {"OAK_STAIRS","WOOD THINGS"},
+            {"STICK","WOOD THINGS"},
+            {"OAK_DOOR","WOOD THINGS"},
             {"BIRCH_LOG","BIRCH"},
             {"SPRUCE_PLANKS","SPRUCE"},
             {"STONE_BRICKS","STONE THINGS"},
             {"COBBLESTONE_STAIRS","STONE THINGS"},
             {"FURNACE","STONE THINGS"},
-            {"IRON_BARS","METAL THINGS"},
-            {"BUCKET","METAL THINGS"},
-            {"RAIL","METAL THINGS"},
+            {"IRON_BARS","METAL PARTS"},
+            {"BUCKET","METAL PARTS"},
+            {"RAIL","METAL PARTS"},
             {"BOOK","BOOKS"},
-            {"LAPIS_LAZULI","LAPIS LAZULI & BOOKS"},
-            {"BREAD","POWER FOOD"},
-            {"COOKED_BEEF","POWER FOOD"},
+            {"LAPIS_LAZULI","LAPIS & ENCHANTING"},
+            {"BREAD","COOKED FOOD"},
+            {"COOKED_BEEF","COOKED FOOD"},
             {"CARROT","CARROTS"},
             {"MELON_SLICE","MELONS"},
             {"PUMPKIN","PUMPKINS"},
@@ -194,14 +197,14 @@ public class SelfTest {
             {"BEETROOT","BEETROOTS"},
             {"EGG","EGGS"},
             {"BONE_MEAL","BONEMEAL"},
-            {"BONE","HOSTILE MOB DROPS"},
-            {"ROTTEN_FLESH","HOSTILE MOB DROPS"},
-            {"STRING","HOSTILE MOB DROPS"},
-            {"GUNPOWDER","HOSTILE MOB DROPS"},
-            {"LEATHER","FRIENDLY MOB DROPS"},
-            {"FEATHER","FRIENDLY MOB DROPS"},
-            {"FLINT","GRAVEL & FLINT"},
-            {"GRAVEL","GRAVEL & FLINT"},
+            {"BONE","MONSTER DROPS"},
+            {"ROTTEN_FLESH","MONSTER DROPS"},
+            {"STRING","MONSTER DROPS"},
+            {"GUNPOWDER","MONSTER DROPS"},
+            {"LEATHER","ANIMAL DROPS"},
+            {"FEATHER","ANIMAL DROPS"},
+            {"FLINT","FLINT AND GRAVEL"},
+            {"GRAVEL","FLINT AND GRAVEL"},
             {"SAND","SAND"},
             {"GLASS","GLASS"},
             {"GLASS_PANE","GLASS"},
@@ -215,8 +218,8 @@ public class SelfTest {
             {"DIORITE","DIORITE"},
             {"DRIPSTONE_BLOCK","DRIPSTONE"},
             {"POINTED_DRIPSTONE","DRIPSTONE"},
-            {"COBBLED_DEEPSLATE","COBBLED DEEPSLATE"},
-            {"SMOOTH_BASALT","SMOOTH BASALT"},
+            {"COBBLED_DEEPSLATE","DEEPSLATE"},
+            {"SMOOTH_BASALT","BASALT"},
             {"OBSIDIAN","OBSIDIAN"},
             {"NETHERRACK","NETHERRACK"},
             {"NETHER_WART","NETHER"},
@@ -226,11 +229,11 @@ public class SelfTest {
             {"DANDELION","FLOWERS"},
             {"FERN","PLANTS"},
             {"CACTUS","PLANTS"},
-            {"NAME_TAG","RARE FINDS"},
-            {"MUSIC_DISC_CAT","RARE FINDS"},
-            {"ENCHANTED_BOOK","RARE FINDS"},
-            {"GOLDEN_APPLE","POWER FOOD"},
-            {"ENCHANTED_GOLDEN_APPLE","POWER FOOD"}}; private int[] savedHome;
+            {"NAME_TAG","TREASURE"},
+            {"MUSIC_DISC_CAT","TREASURE"},
+            {"ENCHANTED_BOOK","TREASURE"},
+            {"GOLDEN_APPLE","COOKED FOOD"},
+            {"ENCHANTED_GOLDEN_APPLE","COOKED FOOD"}}; private int[] savedHome;
 
     static final UUID U1 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000001");
     static final UUID U2 = UUID.fromString("a11a7c0e-0000-4000-8000-000000000002");
@@ -1701,17 +1704,17 @@ public class SelfTest {
                 if (level.getBlockEntity(q) instanceof net.minecraft.world.level.block.entity.SignBlockEntity) level.setBlock(q, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 2);
             c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:stone", x0 - 2, y - 1, z0 - 2, x0 + 6, y + 4, z0 + 26));
             c.run(String.format(Locale.ROOT, "fill %d %d %d %d %d %d minecraft:air", x0, y, z0 - 1, x0 + 4, y + 3, z0 + 25));
-            for (String[] sg : JAN_SIGNS) {
+            for (String[] sg : ROOM_SIGNS) {
                 boolean west = sg[0].equals("W");
                 int cx = west ? x0 - 1 : x0 + 5, sx = west ? x0 : x0 + 4, yy = y + Integer.parseInt(sg[1]), zz = z0 + Integer.parseInt(sg[2]);
                 c.run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:chest[facing=%s]", cx, yy, zz, west ? "east" : "west"));
                 c.run(String.format(Locale.ROOT, "setblock %d %d %d minecraft:spruce_wall_sign[facing=%s]{front_text:{messages:[\"%s\",\"\",\"\",\"\"]}}", sx, yy, zz, west ? "east" : "west", sg[3]));
             }
             List<Companions.Labeled> labeled = Companions.chestRoom(level, new BlockPos(x0 + 2, y, z0 + 12));
-            check("reads all " + JAN_SIGNS.length + " signs of the real chest room from the middle", labeled.size() == JAN_SIGNS.length, labeled.size() + " found");
+            check("reads all " + ROOM_SIGNS.length + " signs of the sample chest room from the middle", labeled.size() == ROOM_SIGNS.length, labeled.size() + " found");
             Map<BlockPos, String> lab = new HashMap<>(); for (Companions.Labeled l : labeled) lab.put(l.pos(), l.label());
             List<String> wrong = new ArrayList<>();
-            for (String[] e : JAN_EXPECT) {
+            for (String[] e : ROOM_EXPECT) {
                 ItemStack st = new ItemStack(net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(e[0].toLowerCase(Locale.ROOT))));
                 BlockPos t = Companions.target(level, labeled, st);
                 String got = t == null ? "(kept)" : lab.getOrDefault(t, "?").toUpperCase(Locale.ROOT);
@@ -1732,17 +1735,17 @@ public class SelfTest {
         waitFor("their room sorted", 2000, () -> c().bag(fp).getItem(0).isEmpty() && !c().planting.containsKey(U1) && c().count(c().bag(fp), Items.COBBLESTONE) == 0, () -> {
             int x0 = room2.getX(), y = room2.getY(), z0 = room2.getZ();
             java.util.function.BiFunction<String, net.minecraft.world.item.Item, Integer> at = (label, it) -> {
-                for (String[] sg : JAN_SIGNS) if (sg[3].equals(label)) {
+                for (String[] sg : ROOM_SIGNS) if (sg[3].equals(label)) {
                     boolean west = sg[0].equals("W");
                     return inChest(west ? x0 - 1 : x0 + 5, y + Integer.parseInt(sg[1]), z0 + Integer.parseInt(sg[2]), it);
                 }
                 return -1;
             };
-            check("auto-sort: cobblestone into COBBELSTONE (z+22, far end)", at.apply("COBBELSTONE", Items.COBBLESTONE) == 30, last());
-            check("auto-sort: potatoes into PATATOES (z+24, the very end)", at.apply("PATATOES", Items.POTATO) == 7, null);
+            check("auto-sort: cobblestone into COBLESTONE (z+24, the very end)", at.apply("COBLESTONE", Items.COBBLESTONE) == 30, last());
+            check("auto-sort: potatoes into POTTATOES (z+22, far end)", at.apply("POTTATOES", Items.POTATO) == 7, null);
             check("auto-sort: iron pickaxe into TOOLS", at.apply("TOOLS", Items.IRON_PICKAXE) == 1, null);
             check("auto-sort: tuff into TUFF (z+0, the other end)", at.apply("TUFF", Items.TUFF) == 12, null);
-            check("auto-sort: carrots, bones", at.apply("CARROTS", Items.CARROT) == 5 && at.apply("HOSTILE MOB DROPS", Items.BONE) == 3, null);
+            check("auto-sort: carrots, bones", at.apply("CARROTS", Items.CARROT) == 5 && at.apply("MONSTER DROPS", Items.BONE) == 3, null);
             check("keeps its torches", c().count(c().bag(fp), Items.TORCH) == 10, null);
             c().bag(fp).clearContent();
             fp.setPos(base.getX() + .5, base.getY(), base.getZ() + .5);
